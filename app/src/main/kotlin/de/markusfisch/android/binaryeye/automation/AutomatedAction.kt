@@ -1,7 +1,9 @@
 package de.markusfisch.android.binaryeye.automation
 
+import android.net.Uri
 import de.markusfisch.android.binaryeye.database.Scan
 import de.markusfisch.android.binaryeye.net.urlEncode
+import de.markusfisch.android.binaryeye.text.toRegexOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -11,21 +13,24 @@ data class AutomatedAction(
 	val type: Type,
 	val format: String? = null,
 	val urlTemplate: String? = null,
-	val intentUriTemplate: String? = null
+	val intentUriTemplate: String? = null,
+	val enabled: Boolean = true
 ) {
 	enum class Type {
 		Intent, CustomIntent
 	}
 
-	fun matches(content: String, format: String): Boolean = try {
+	private val compiledRegex: Regex? by lazy { pattern.toRegexOrNull() }
+
+	fun matches(content: String, format: String): Boolean =
 		(this.format == null || this.format == format) &&
-				Regex(pattern).matches(content)
-	} catch (_: Exception) {
-		false
-	}
+				compiledRegex?.matches(content) == true
 
 	fun toJson(): JSONObject = JSONObject().apply {
 		put(KEY_PATTERN, pattern)
+		if (!enabled) {
+			put(KEY_ENABLED, false)
+		}
 		put(KEY_TYPE, type.name.lowercase(Locale.ROOT))
 		put(KEY_FORMAT, format ?: "")
 		put(KEY_URL_TEMPLATE, urlTemplate ?: "")
@@ -33,6 +38,7 @@ data class AutomatedAction(
 	}
 
 	companion object {
+		private const val KEY_ENABLED = "enabled"
 		private const val KEY_PATTERN = "pattern"
 		private const val KEY_TYPE = "type"
 		private const val KEY_FORMAT = "format"
@@ -61,7 +67,8 @@ data class AutomatedAction(
 				type = type,
 				format = format.ifEmpty { null },
 				urlTemplate = urlTemplate.ifEmpty { null },
-				intentUriTemplate = intentUriTemplate.ifEmpty { null }
+				intentUriTemplate = intentUriTemplate.ifEmpty { null },
+				enabled = obj.optBoolean(KEY_ENABLED, true)
 			)
 		}
 
@@ -87,25 +94,24 @@ data class AutomatedAction(
 	}
 }
 
-fun String.buildUrl(scan: Scan): String {
-	return buildTemplate(scan, encodeResult = true)
-}
+fun String.buildUrl(
+	scan: Scan,
+	text: String = scan.text
+) = buildTemplate(scan, text) { it.urlEncode() }
 
-fun String.buildTemplate(scan: Scan, encodeResult: Boolean): String {
-	val text = scan.text
+internal fun String.buildIntentUri(scan: Scan) =
+	buildTemplate(scan, scan.text) { Uri.encode(it) }
+
+private fun String.buildTemplate(
+	scan: Scan,
+	text: String,
+	encode: (String) -> String
+): String {
 	val raw = scan.raw ?: text.toByteArray()
-	val result = if (encodeResult) {
-		text.urlEncode()
-	} else {
-		text
-	}
-	val format = if (encodeResult) {
-		scan.format.name.urlEncode()
-	} else {
-		scan.format.name
-	}
 	return this
-		.replace("{RESULT}", result)
+		.replace("{RESULT}", encode(text))
 		.replace("{RESULT_BYTES}", raw.toHexString())
-		.replace("{FORMAT}", format)
+		.replace("{FORMAT}", encode(scan.format.name))
+		// And support {CODE} from the old ZXing app, too.
+		.replace("{CODE}", encode(text))
 }

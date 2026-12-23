@@ -11,9 +11,12 @@ import de.markusfisch.android.binaryeye.BuildConfig
 import de.markusfisch.android.binaryeye.R
 import de.markusfisch.android.binaryeye.app.prefs
 import de.markusfisch.android.binaryeye.widget.toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 fun Context.startIntentOrToast(intent: Intent): Boolean = if (
 	!startIntent(intent)
@@ -51,11 +54,9 @@ fun Context.openUri(uri: Uri, silent: Boolean = false): Boolean {
 	} else {
 		uri
 	}
-	val intent = Intent(Intent.ACTION_VIEW, cleaned).apply {
-		if (cleaned.scheme == "content") {
-			addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-		}
-	}
+	// Never grant access to the URI. It comes from a scanned code and
+	// could point to the files the FileProvider of this app can read.
+	val intent = Intent(Intent.ACTION_VIEW, cleaned)
 	return if (silent) {
 		startIntent(intent)
 	} else {
@@ -72,42 +73,52 @@ fun Context.shareText(text: String, mimeType: String = "text/plain") {
 	})
 }
 
-private var lastShareFile: File? = null
-fun wipeLastShareFile() {
-	lastShareFile?.let {
-		it.delete()
-		lastShareFile = null
-	}
-}
+suspend fun <T> Context.shareAsFile(content: T, fileName: String) {
+	val attachment = withContext(Dispatchers.IO) {
+		val (bytes, mimeType) = when (content) {
+			is ByteArray -> Pair(
+				content,
+				"application/octet-stream"
+			)
 
-fun <T> Context.shareAsFile(content: T, fileName: String) {
-	val (bytes, mimeType) = when (content) {
-		is ByteArray -> Pair(
-			content,
-			"text/plain"
-		)
+			is String -> Pair(
+				content.toByteArray(),
+				"text/plain"
+			)
 
-		is String -> Pair(
-			content.toByteArray(),
-			"application/octet-stream"
-		)
-
-		else -> throw IllegalArgumentException(
-			"Unsupported content text for shareAsFile()"
-		)
-	}
-	wipeLastShareFile()
-	val file = File(externalCacheDir, fileName)
-	try {
-		FileOutputStream(file).use {
-			it.write(bytes)
+			else -> throw IllegalArgumentException(
+				"Unsupported content text for shareAsFile()"
+			)
 		}
-	} catch (_: IOException) {
-		toast(R.string.error_saving_file)
-		return
+		val shares = File(cacheDir, "shared-files")
+		val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+		shares.listFiles()?.forEach { directory ->
+			if (directory.lastModified() < cutoff) {
+				directory.deleteRecursively()
+			}
+		}
+		val directory = File(shares, UUID.randomUUID().toString())
+		val file = File(directory, fileName)
+		try {
+			if (!directory.mkdirs()) {
+				throw IOException()
+			}
+			file.writeBytes(bytes)
+		} catch (_: IOException) {
+			directory.deleteRecursively()
+			return@withContext null
+		}
+		FileProvider.getUriForFile(
+			this@shareAsFile, BuildConfig.APPLICATION_ID + ".provider", file
+		) to mimeType
 	}
-	lastShareFile = file
-	shareFile(file, mimeType)
+	withContext(Dispatchers.Main.immediate) {
+		if (attachment == null) {
+			toast(R.string.error_saving_file)
+		} else {
+			shareUri(attachment.first, attachment.second)
+		}
+	}
 }
 
 fun Context.shareFile(file: File, mimeType: String) {

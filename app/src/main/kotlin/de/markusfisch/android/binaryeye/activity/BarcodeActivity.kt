@@ -37,6 +37,7 @@ import de.markusfisch.android.binaryeye.view.doOnApplyWindowInsets
 import de.markusfisch.android.binaryeye.view.setPaddingFromWindowInsets
 import de.markusfisch.android.binaryeye.widget.ConfinedScalingImageView
 import de.markusfisch.android.binaryeye.widget.toast
+import de.markusfisch.android.binaryeye.zxingcpp.readOrNull
 import de.markusfisch.android.zxingcpp.ZxingCpp
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
 import kotlinx.coroutines.CoroutineScope
@@ -194,12 +195,7 @@ class BarcodeActivity : AbstractBaseActivity() {
 	override fun onOptionsItemSelected(item: MenuItem): Boolean {
 		return when (item.itemId) {
 			R.id.add_to_history -> {
-				readAndAddToHistory(
-					barcode.bitmap(),
-					barcode.format
-				)
-				addToHistoryItem?.isVisible = false
-				toast(R.string.added_to_history)
+				addToHistory()
 				true
 			}
 
@@ -247,10 +243,10 @@ class BarcodeActivity : AbstractBaseActivity() {
 		toast(R.string.copied_to_clipboard)
 	}
 
-	private fun deeplinkToCopy() = createEncodeDeeplink(
-		format = barcode.format.name,
-		content = barcode.textOrHex(),
-	)
+	private fun deeplinkToCopy() = when (val content = barcode.content) {
+		is ByteArray -> createEncodeDeeplink(barcode.format.name, content)
+		else -> createEncodeDeeplink(barcode.format.name, barcode.textOrHex())
+	}
 
 	private fun Context.pickFileType(
 		title: Int,
@@ -389,6 +385,25 @@ class BarcodeActivity : AbstractBaseActivity() {
 		}
 	}
 
+	private fun addToHistory() {
+		val bitmap = barcode.bitmap()
+		val format = barcode.format
+		scope.launch {
+			val result = readAndAddToHistory(bitmap, format)
+			withContext(Dispatchers.Main) {
+				when (result) {
+					AddToHistoryResult.ADDED -> {
+						addToHistoryItem?.isVisible = false
+						toast(R.string.added_to_history)
+					}
+
+					AddToHistoryResult.NOT_FOUND -> toast(R.string.no_barcode_found)
+					AddToHistoryResult.IGNORED -> toast(R.string.excluded_from_history)
+				}
+			}
+		}
+	}
+
 	private fun Context.shareAs(fileType: FileType) {
 		when (fileType) {
 			FileType.PNG -> askForSize {
@@ -406,6 +421,9 @@ class BarcodeActivity : AbstractBaseActivity() {
 
 	private fun Context.share(bitmap: Bitmap, mimeType: String, ext: String) {
 		scope.launch(Dispatchers.IO) {
+			// One file per type on purpose. Sharing another image
+			// replaces it. That only matters if the receiving app reads
+			// the first one after that, which is very unlikely.
 			val file = File(
 				externalCacheDir,
 				"shared_barcode.$ext"
@@ -576,28 +594,32 @@ private fun getSize(step: Int) = when (step) {
 	else -> 128 shl (step - 1)
 }
 
+private enum class AddToHistoryResult { ADDED, IGNORED, NOT_FOUND }
+
 private fun readAndAddToHistory(
 	bitmap: Bitmap,
 	format: BarcodeFormat
-) {
-	ZxingCpp.readBitmap(
-		bitmap,
-		0, 0,
-		bitmap.width, bitmap.height,
-		0,
-		ZxingCpp.ReaderOptions(
-			tryHarder = true,
-			tryRotate = true,
-			tryInvert = true,
-			tryDownscale = true,
-			maxNumberOfSymbols = 1,
-			formats = setOf(format)
+): AddToHistoryResult {
+	val result = readOrNull {
+		ZxingCpp.readBitmap(
+			bitmap,
+			0, 0,
+			bitmap.width, bitmap.height,
+			0,
+			ZxingCpp.ReaderOptions(
+				tryHarder = true,
+				tryRotate = true,
+				tryInvert = true,
+				tryDownscale = true,
+				maxNumberOfSymbols = 1,
+				formats = setOf(format)
+			)
 		)
-	)?.first {
-		val scan = it.toScan()
-		if (!prefs.shouldIgnoreHistoryContent(scan.text, scan.format.name)) {
-			db.insertScan(scan)
-		}
-		true
+	}?.firstOrNull() ?: return AddToHistoryResult.NOT_FOUND
+	val scan = result.toScan()
+	if (prefs.shouldIgnoreHistoryContent(scan.text, scan.format.name)) {
+		return AddToHistoryResult.IGNORED
 	}
+	db.insertScan(scan)
+	return AddToHistoryResult.ADDED
 }

@@ -1,7 +1,10 @@
 package de.markusfisch.android.binaryeye.actions.wifi
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiEnterpriseConfig
 import android.net.wifi.WifiManager
@@ -9,11 +12,17 @@ import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
 import androidx.annotation.RequiresApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+internal const val ADD_WIFI_NETWORK_REQUEST = 2
 
 /**
  * Normal:
- * WIFI:S:[network SSID];T:<WPA|WEP|nopass|>;P:[network password];H:<true|false|>;;
+ * WIFI:S:[network SSID];T:<WPA|SAE|WEP|nopass|>;P:[network password];H:<true|false|>;;
+ *
+ * SAE (as written by Android) and WPA3 both mean WPA3 Personal.
  *
  * WPA2 enterprise (EAP):
  * WIFI:S:[network SSID];T:WPA2-EAP;H:<true|false|nopass|>;E:[EAP method];PH2:[Phase 2 method];AI:[anonymous identity];I:[identity];P:[password];;
@@ -40,10 +49,7 @@ object WifiConnector {
 		val inputMap = parseMap(input) ?: return null
 		val parsedData = SimpleDataAccessor.of(inputMap) ?: return null
 		return try {
-			if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-				// WifiConfiguration is deprecated in Android Q but
-				// because it's only possible in R to query network
-				// suggestions, we still use the deprecated API on Q.
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
 				@Suppress("DEPRECATION")
 				WifiConfiguration().apply(parsedData)
 			} else {
@@ -57,17 +63,33 @@ object WifiConnector {
 		}
 	}
 
-	fun addNetwork(context: Context, config: Any): Boolean {
+	// A null result means that the system dialog is still awaiting a decision.
+	suspend fun addNetwork(context: Context, config: Any): Boolean? {
+		if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
+			return false
+		}
+
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
 			config is WifiNetworkSuggestion.Builder
 		) {
-			context.suggestNetworkFromBuilder(config)
-			return true
+			val activity = context as? Activity ?: return false
+			return withContext(Dispatchers.Main) {
+				try {
+					activity.suggestNetworkFromBuilder(config)
+					null
+				} catch (_: ActivityNotFoundException) {
+					false
+				} catch (_: IllegalArgumentException) {
+					false
+				} catch (_: SecurityException) {
+					false
+				}
+			}
 		}
 
 		val wifiManager = context.applicationContext.getSystemService(
 			Context.WIFI_SERVICE
-		) as WifiManager
+		) as? WifiManager ?: return false
 		// WifiConfiguration is deprecated in Android Q.
 		@Suppress("DEPRECATION")
 		return (config is WifiConfiguration &&
@@ -95,6 +117,10 @@ object WifiConnector {
 		}
 	}
 
+	// "AI" is the documented key, but some generators write "A".
+	internal fun anonymousIdentity(inputMap: Map<String, String>): String? =
+		inputMap["AI"] ?: inputMap["A"]
+
 	internal class SimpleDataAccessor private constructor(
 		private val inputMap: Map<String, String>
 	) {
@@ -108,7 +134,7 @@ object WifiConnector {
 		internal val hidden: Boolean
 			get() = inputMap["H"] == "true"
 		internal val anonymousIdentity: String
-			get() = inputMap["AI"] ?: inputMap["A"] ?: ""
+			get() = anonymousIdentity(inputMap) ?: ""
 		internal val identity: String
 			get() = inputMap["I"] ?: ""
 		internal val eapMethod: Int?
@@ -158,45 +184,42 @@ object WifiConnector {
 			data: SimpleDataAccessor
 		): WifiNetworkSuggestion.Builder {
 			setSsid(data.ssid)
+			setIsHiddenSsid(data.hidden)
 			return this
 		}
 
 		fun WifiNetworkSuggestion.Builder.applySecurity(
 			data: SimpleDataAccessor
 		): WifiNetworkSuggestion.Builder? {
-			try {
-				when (data.securityType.uppercase()) {
-					"WPA", "WPA2" -> {
-						data.password?.let { setWpa2Passphrase(it) }
-					}
+			when (data.securityType.uppercase()) {
+				"", "NOPASS" -> Unit
+				"WPA", "WPA2" -> {
+					setWpa2Passphrase(data.password?.takeIf { it.isNotEmpty() } ?: return null)
+				}
 
-					"WPA2-EAP" -> {
-						setWpa2EnterpriseConfig(WifiEnterpriseConfig().apply {
-							identity = data.identity
-							anonymousIdentity = data.anonymousIdentity
-							password = data.password
-							data.eapMethod?.let { eapMethod = it }
-							data.phase2Method?.let { phase2Method = it }
-						})
-					}
+				"WPA3", "SAE" -> {
+					setWpa3Passphrase(data.password?.takeIf { it.isNotEmpty() } ?: return null)
+				}
 
-					"WPA3" -> {
-						data.password?.let { setWpa3Passphrase(it) }
+				"WPA2-EAP", "WPA3-EAP" -> {
+					val method = data.eapMethod?.takeUnless { it == WifiEnterpriseConfig.Eap.NONE }
+						?: return null
+					val phase2 = data.phase2Method ?: return null
+					val config = WifiEnterpriseConfig().apply {
+						identity = data.identity
+						anonymousIdentity = data.anonymousIdentity
+						password = data.password
+						eapMethod = method
+						phase2Method = phase2
 					}
-
-					"WPA3-EAP" -> {
-						setWpa3EnterpriseConfig(WifiEnterpriseConfig().apply {
-							identity = data.identity
-							anonymousIdentity = data.anonymousIdentity
-							password = data.password
-							data.eapMethod?.let { eapMethod = it }
-							data.phase2Method?.let { phase2Method = it }
-						})
+					if (data.securityType.equals("WPA2-EAP", ignoreCase = true)) {
+						setWpa2EnterpriseConfig(config)
+					} else {
+						setWpa3EnterpriseConfig(config)
 					}
 				}
-			} catch (_: IllegalArgumentException) {
-				// Don't accept passphrases that aren't ASCII encodeable.
-				return null
+
+				else -> return null
 			}
 			return this
 		}
@@ -210,7 +233,7 @@ object WifiConnector {
 		data: SimpleDataAccessor
 	): WifiConfiguration? {
 		val ssidWithQuotes = data.ssid.quote
-		val passwordWithQuotes = data.password?.quoteUnlessHex
+		val passwordWithQuotes = data.password?.takeIf { it.isNotEmpty() }?.quoteUnlessHex
 
 		fun WifiConfiguration.applyCommon(
 			data: SimpleDataAccessor
@@ -244,7 +267,9 @@ object WifiConnector {
 					allowedGroupCiphers.set(WifiConfiguration.GroupCipher.WEP104)
 				}
 
-				"WPA" -> {
+				// WifiConfiguration can't do SAE before Android Q, so try
+				// WPA2 in case the network runs in WPA3 transition mode.
+				"WPA", "WPA2", "WPA3", "SAE" -> {
 					passwordWithQuotes?.let {
 						preSharedKey = it
 					} ?: return null
@@ -282,6 +307,8 @@ object WifiConnector {
 					enterpriseConfig.phase2Method =
 						data.phase2Method ?: return null // non valid phase2Method
 				}
+
+				else -> return null
 			}
 			return this
 		}
@@ -307,17 +334,18 @@ private fun WifiManager.addNetworkFromBuilder(
 }
 
 @RequiresApi(Build.VERSION_CODES.R)
-private fun Context.suggestNetworkFromBuilder(
+private fun Activity.suggestNetworkFromBuilder(
 	builder: WifiNetworkSuggestion.Builder
 ) {
 	val suggestion = builder.build()
-	startActivity(
+	startActivityForResult(
 		Intent(Settings.ACTION_WIFI_ADD_NETWORKS).apply {
 			putParcelableArrayListExtra(
 				Settings.EXTRA_WIFI_NETWORK_LIST,
 				arrayListOf(suggestion)
 			)
-		}
+		},
+		ADD_WIFI_NETWORK_REQUEST
 	)
 }
 

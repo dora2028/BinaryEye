@@ -15,13 +15,18 @@ fun isScanDeeplink(text: String) = listOf(
 
 fun isContinuousScanDeeplink(text: String) =
 	isScanDeeplink(text) &&
-		text.toUri().getQueryParameter("continuous") == "true"
+			text.toUri().getQueryParameter("continuous") == "true"
+
+// Custom schemes don't need to have a host.
+fun returnTargetLabel(template: String): String? = template.toUri().run {
+	host?.ifEmpty { null } ?: scheme
+}
 
 fun isHttpCallback(url: String): Boolean = try {
 	val uri = java.net.URI(url)
 	(uri.scheme == "https" || uri.scheme == "http") &&
-		!uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
-		uri.rawFragment == null && (uri.port == -1 || uri.port in 1..65535)
+			!uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
+			uri.rawFragment == null && (uri.port == -1 || uri.port in 1..65535)
 } catch (_: java.net.URISyntaxException) {
 	false
 }
@@ -32,13 +37,19 @@ fun isEncodeDeeplink(text: String) = listOf(
 	"https://$HOSTNAME/$ENCODE_PATH"
 ).any { text.startsWith(it) }
 
-fun createEncodeDeeplink(format: String, content: String): String {
+fun createEncodeDeeplink(format: String, content: String): String =
+	createEncodeDeeplink(format, "content", content)
+
+fun createEncodeDeeplink(format: String, content: ByteArray): String =
+	createEncodeDeeplink(format, "raw", content.toHexString())
+
+private fun createEncodeDeeplink(format: String, parameter: String, content: String): String {
 	return Uri.Builder()
 		.scheme("https")
 		.authority(HOSTNAME)
 		.appendPath(ENCODE_PATH)
 		.appendQueryParameter("format", format)
-		.appendQueryParameter("content", content)
+		.appendQueryParameter(parameter, content)
 		.build()
 		.toString()
 }

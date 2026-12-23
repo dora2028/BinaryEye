@@ -1,31 +1,47 @@
 package de.markusfisch.android.binaryeye.database
 
-import android.content.Context
-import android.os.Environment
-import de.markusfisch.android.binaryeye.io.ExportPaths
+import android.database.DatabaseUtils
+import android.database.sqlite.SQLiteDatabase
+import de.markusfisch.android.binaryeye.database.Database.Companion.SCANS
 import java.io.File
 
-/**
- * Copies the database into every configured export path. Returns null
- * when there is no database file to export.
- */
-fun Context.exportDatabase(fileName: String): ExportPaths.Report? {
-	val dbFile = File(
-		Environment.getDataDirectory(),
-		"//data//${packageName}//databases//${Database.FILE_NAME}"
-	)
-	if (!dbFile.exists()) {
-		return null
+internal fun copyDatabaseSnapshot(
+	sourcePath: String,
+	destination: File,
+	whereClause: String = "",
+	whereArguments: Array<out String> = emptyArray()
+) {
+	// An error in an attached database must never let Android delete the live history.
+	SQLiteDatabase.openDatabase(
+		destination.path,
+		null,
+		SQLiteDatabase.CREATE_IF_NECESSARY,
+		{}
+	).use { snapshot ->
+		snapshot.execSQL("ATTACH DATABASE ? AS source", arrayOf(sourcePath))
+		snapshot.beginTransactionNonExclusive()
+		try {
+			val schema = DatabaseUtils.stringForQuery(
+				snapshot,
+				"SELECT sql FROM source.sqlite_master WHERE type = 'table' AND name = ?",
+				arrayOf(SCANS)
+			)
+			snapshot.execSQL(schema)
+			snapshot.execSQL(
+				"INSERT INTO main.$SCANS SELECT * FROM source.$SCANS $whereClause",
+				whereArguments
+			)
+			snapshot.execSQL("DELETE FROM main.sqlite_sequence WHERE name = ?", arrayOf(SCANS))
+			snapshot.execSQL(
+				"INSERT INTO main.sqlite_sequence SELECT * FROM source.sqlite_sequence WHERE name = ?",
+				arrayOf(SCANS)
+			)
+			snapshot.version = DatabaseUtils.longForQuery(
+				snapshot, "PRAGMA source.user_version", null
+			).toInt()
+			snapshot.setTransactionSuccessful()
+		} finally {
+			snapshot.endTransaction()
+		}
 	}
-	val bytes = try {
-		dbFile.readBytes()
-	} catch (_: Exception) {
-		return null
-	}
-	return ExportPaths.write(
-		this,
-		fileName,
-		"application/vnd.sqlite3",
-		bytes
-	)
 }

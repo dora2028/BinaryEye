@@ -99,6 +99,8 @@ argument with a (URL encoded) URI template. For example:
 
 [http://markusfisch.de/BinaryEye?ret=http%3A%2F%2Fexample.com%2F%3Fresult%3D{RESULT}](http://markusfisch.de/BinaryEye?ret=http%3A%2F%2Fexample.com%2F%3Fresult%3D{RESULT})
 
+The scanner shows the host of this URI in the toolbar.
+
 Supported symbols are:
 
 * `RESULT` - scanned content
@@ -246,6 +248,34 @@ class YourActivity : AppCompatActivity() {
 	}
 }
 ```
+
+## Forwarding camera images
+
+In the forwarding settings, choose one of these request types to send the
+camera frame used to decode a barcode along with the scan:
+
+| Request type | Image |
+| --- | --- |
+| `POST multipart/form-data with camera image` | Full camera frame |
+| `POST multipart/form-data with reduced camera image` | Longest side at most 1024 pixels |
+
+The forwarding URL receives the usual scan fields as form fields plus a
+file part named `image` (`scan.jpg`, `image/jpeg`). The image is already
+rotated upright. A full frame can be more than 1 MB and takes noticeably
+longer to encode, which delays every scan, so prefer the reduced image
+unless you need every detail.
+
+The image is only attached to single-frame camera scans, including during
+bulk scanning. Scans from imported images and assembled barcode sequences
+are sent with the same request type but without an image, and so are the
+rare cases where no frame was kept for the scan. Deep-link callbacks keep
+their existing payload. If JPEG encoding fails, Binary Eye reports the
+error and skips the webhook request for that scan.
+
+Images are uploaded one after another. If the forwarding URL is slow or
+unreachable and eight uploads are already waiting, Binary Eye signals an
+error and doesn't send the next scan, so the app can't run out of memory.
+The scan is still saved in the history if you use it.
 
 ## Forwarding scans via Bluetooth
 

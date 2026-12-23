@@ -15,6 +15,7 @@ import de.markusfisch.android.binaryeye.actions.vtype.vevent.VEventAction
 import de.markusfisch.android.binaryeye.actions.web.WebAction
 import de.markusfisch.android.binaryeye.actions.wifi.WifiAction
 import de.markusfisch.android.binaryeye.actions.wifi.WifiConnector
+import de.markusfisch.android.binaryeye.database.contentBytes
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -52,10 +53,12 @@ data class ParsedField(
 fun parseData(
 	context: Context,
 	text: String,
-	bytes: ByteArray,
+	rawBytes: ByteArray,
 	format: String,
-	action: Action = ActionRegistry.getAction(bytes)
+	action: Action? = null
 ): ParsedData {
+	val bytes = contentBytes(text, rawBytes)
+	val resolvedAction = action ?: ActionRegistry.getAction(bytes, format)
 	val fields = mutableListOf<ParsedField>()
 
 	DeutschePostParser.parse(bytes, format)?.let {
@@ -111,7 +114,7 @@ fun parseData(
 		return ParsedData(ParsedContentType.SEPA_EPC_QR, fields)
 	}
 
-	when (action) {
+	when (resolvedAction) {
 		is MatMsgAction -> MatMsg(text).run {
 			fields.addField(R.string.email_to, to)
 			fields.addField(R.string.email_subject, sub)
@@ -125,7 +128,7 @@ fun parseData(
 				fields.addField(item.key, item.value.joinToString("\n") { it.value })
 			}
 			return ParsedData(
-				if (action is VCardAction) {
+				if (resolvedAction is VCardAction) {
 					ParsedContentType.CONTACT_CARD
 				} else {
 					ParsedContentType.CALENDAR_EVENT
@@ -185,7 +188,10 @@ fun parseData(
 			fields.addField(R.string.wifi_hidden, wifiData["H"])
 			fields.addField(R.string.wifi_eap, wifiData["E"])
 			fields.addField(R.string.wifi_identity, wifiData["I"])
-			fields.addField(R.string.wifi_anonymous_identity, wifiData["A"])
+			fields.addField(
+				R.string.wifi_anonymous_identity,
+				WifiConnector.anonymousIdentity(wifiData)
+			)
 			fields.addField(R.string.wifi_phase2, wifiData["PH2"])
 			return ParsedData(ParsedContentType.WIFI_NETWORK, fields)
 		}
@@ -206,7 +212,7 @@ fun getContentPreview(
 	text: String,
 	bytes: ByteArray,
 	format: String,
-	action: Action = ActionRegistry.getAction(bytes)
+	action: Action? = null
 ): CharSequence {
 	val parsedData = parseData(context, text, bytes, format, action)
 	return parsedData.getContentPreview(text, bytes)
@@ -251,7 +257,7 @@ private fun List<ParsedField>.firstValue(
 	predicate(it) && !it.value.isNullOrBlank()
 }?.value
 
-private fun MutableList<ParsedField>.addField(
+internal fun MutableList<ParsedField>.addField(
 	key: Any,
 	value: CharSequence?,
 	link: String? = null

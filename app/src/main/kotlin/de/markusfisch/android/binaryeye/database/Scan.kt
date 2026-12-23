@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.text.format.DateFormat
 import de.markusfisch.android.binaryeye.content.ParsedContentType
 import de.markusfisch.android.binaryeye.content.parsedContentTypeFromName
+import de.markusfisch.android.binaryeye.text.toTextWithoutTrailingNulsOrNull
+import de.markusfisch.android.binaryeye.text.trimTrailingNuls
 import de.markusfisch.android.binaryeye.zxingcpp.migrateBarcodeFormatName
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
 import de.markusfisch.android.zxingcpp.ZxingCpp.BitMatrix
@@ -30,7 +32,8 @@ data class Scan(
 	var id: Long = 0L,
 	val label: String? = null,
 	val pinned: Boolean = false,
-	val contentType: ParsedContentType = ParsedContentType.UNKNOWN
+	val contentType: ParsedContentType = ParsedContentType.UNKNOWN,
+	val quantity: Int = 1
 ) {
 	// Needs to be overwritten manually, as ByteArray is an array and
 	// this isn't handled well by Kotlin.
@@ -63,7 +66,8 @@ data class Scan(
 				issueNumber == other.issueNumber &&
 				label == other.label &&
 				pinned == other.pinned &&
-				contentType == other.contentType
+				contentType == other.contentType &&
+				quantity == other.quantity
 	}
 
 	// Needs to be overwritten manually, as ByteArray is an array and
@@ -87,31 +91,76 @@ data class Scan(
 		result = 31 * result + (label?.hashCode() ?: 0)
 		result = 31 * result + pinned.hashCode()
 		result = 31 * result + contentType.hashCode()
+		result = 31 * result + quantity
 		return result
 	}
 
 }
 
+internal val Result.scanText: String
+	get() = scanText(contentType, text, rawBytes)
+
+internal fun scanText(
+	contentType: ContentType,
+	text: String,
+	rawBytes: ByteArray
+): String = when (contentType) {
+	ContentType.GS1,
+	ContentType.ISO15434,
+	ContentType.TEXT -> text
+
+	// Some generators terminate text with NUL bytes like a C string.
+	// zxing-cpp classifies every segment of a code separately, so the
+	// content becomes MIXED if the NUL bytes are in the last segment
+	// only, or BINARY if there is just one segment.
+	ContentType.BINARY,
+	ContentType.MIXED -> rawBytes.toTextWithoutTrailingNulsOrNull()
+		// zxing-cpp may classify GS1 payloads (which contain 0x1D group
+		// separators) as Binary or Mixed and then returns the text in
+		// "escaped" form, where non-graphical control characters are
+		// spelled out as "<GS>", "<FS>", etc. Restore the real control
+		// characters so such scans don't show up empty and keep their
+		// actual group separators instead of the literal marker.
+		?: text.restoreEscapedControlCharacters()
+
+	else -> "" // Show as binary.
+}
+
+// The text to hand over to other apps and to search. Unlike the text
+// of the scan, it isn't empty for binary content, but keeps what
+// zxing-cpp made of it.
+internal val Result.resultText: String
+	get() = resultText(contentType, text, rawBytes)
+
+internal fun resultText(
+	contentType: ContentType,
+	text: String,
+	rawBytes: ByteArray
+): String = scanText(contentType, text, rawBytes).ifEmpty { text }
+
+// Bytes for parsers and actions. The raw bytes of text content may
+// end with NUL bytes, see scanText().
+internal fun contentBytes(text: String, raw: ByteArray?): ByteArray = when {
+	raw == null -> text.toByteArray()
+	text.isEmpty() -> raw
+	else -> raw.trimTrailingNuls()
+}
+
+internal class ScanContent(
+	val text: String,
+	val format: String?,
+	raw: ByteArray?
+) {
+	val raw = raw.takeIf { text.isEmpty() }
+
+	fun matches(text: String, format: String, raw: ByteArray?): Boolean =
+		this.text == text && this.format == format &&
+				(text.isNotEmpty() || this.raw.contentEquals(raw))
+}
+
 fun Result.toScan(): Scan {
 	return Scan(
-		// Keep the decoded text whenever it is present. zxing-cpp may
-		// classify some GS1 payloads (which contain 0x1D group separators)
-		// as Binary or Mixed even though their text is a perfectly readable
-		// GS1 string. Blanking the text here made such scans show up as
-		// empty in the history and get silently dropped when exporting.
-		//
-		// For Binary/Mixed content zxing-cpp returns the text in "escaped"
-		// form, where non-graphical control characters are spelled out as
-		// "<GS>", "<FS>", etc. Restore the real control characters so the
-		// exported text keeps its actual group separators (0x1D) instead of
-		// the literal "<GS>" marker.
-		when (contentType) {
-			ContentType.GS1,
-			ContentType.ISO15434,
-			ContentType.TEXT -> text
-
-			else -> text.restoreEscapedControlCharacters()
-		},
+		scanText,
 		rawBytes,
 		format,
 		ecLevel,
@@ -169,6 +218,7 @@ fun Scan.toBundle() = Bundle().apply {
 	putLong(SCAN_ID, id)
 	putString(SCAN_LABEL, label)
 	putBoolean(SCAN_PINNED, pinned)
+	putInt(SCAN_QUANTITY, quantity)
 	putString(SCAN_CONTENT_TYPE, contentType.name)
 }
 
@@ -197,7 +247,8 @@ fun Bundle.toScan(): Scan? {
 			id = getLong(SCAN_ID, 0L),
 			label = getString(SCAN_LABEL),
 			pinned = getBoolean(SCAN_PINNED, false),
-			contentType = parsedContentTypeFromName(getString(SCAN_CONTENT_TYPE))
+			contentType = parsedContentTypeFromName(getString(SCAN_CONTENT_TYPE)),
+			quantity = getInt(SCAN_QUANTITY, 1)
 		)
 	} catch (_: IllegalArgumentException) {
 		null
@@ -245,4 +296,5 @@ private const val SCAN_DATE_TIME = "date_time"
 private const val SCAN_ID = "id"
 private const val SCAN_LABEL = "label"
 private const val SCAN_PINNED = "pinned"
+private const val SCAN_QUANTITY = "quantity"
 private const val SCAN_CONTENT_TYPE = "content_type"

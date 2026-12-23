@@ -8,6 +8,7 @@ import de.markusfisch.android.binaryeye.R
 import de.markusfisch.android.binaryeye.app.prefs
 import de.markusfisch.android.binaryeye.database.Scan
 import de.markusfisch.android.binaryeye.net.sendAsync
+import de.markusfisch.android.binaryeye.net.testSendType
 import de.markusfisch.android.binaryeye.preference.UrlPreference
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
 
@@ -25,7 +26,7 @@ class UrlDialogFragment : PreferenceDialogFragmentCompat() {
 		urlView?.text = urlPreference().getUrl()
 		urlView?.hint = getString(
 			when (prefs.sendScanType) {
-				"0" -> R.string.url_hint_add_content
+				"0", "4" -> R.string.url_hint_add_content
 				else -> R.string.url_hint
 			}
 		)
@@ -54,7 +55,8 @@ class UrlDialogFragment : PreferenceDialogFragmentCompat() {
 				null,
 				BarcodeFormat.None
 			),
-			url
+			url,
+			testSendType(prefs.sendScanType)
 		) { code, body ->
 			textView.text = when {
 				code != null -> "$code"

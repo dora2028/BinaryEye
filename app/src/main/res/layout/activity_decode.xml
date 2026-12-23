@@ -10,7 +10,20 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:orientation="vertical"
-			android:padding="16dp">
+			android:paddingLeft="16dp"
+			android:paddingTop="16dp"
+			android:paddingRight="16dp"
+			android:paddingBottom="@dimen/fab_clearance">
+			<TextView
+				android:id="@+id/url_warning"
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginBottom="16dp"
+				android:background="@drawable/background_warning"
+				android:padding="12dp"
+				android:textColor="?attr/colorOnErrorContainer"
+				android:textIsSelectable="true"
+				android:visibility="gone"/>
 			<TextView
 				style="@style/SecondaryText"
 				android:id="@+id/label_headline"
@@ -120,17 +133,20 @@
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
 				android:layout_marginBottom="8dp"
-				android:text="@string/section_hex_dump"
+				android:text="@string/section_hex_dump_editable"
 				android:textStyle="bold"
 				android:visibility="gone"/>
-			<TextView
-				android:id="@+id/hex"
+			<HorizontalScrollView
+				android:id="@+id/hex_scroll"
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
 				android:layout_marginBottom="16dp"
-				android:textSize="12sp"
-				android:typeface="monospace"
-				tools:text="54 65 73 74 20 51 52 20  Test QR\n43 6F 64 65              Code"/>
+				android:scrollbars="none">
+				<de.markusfisch.android.binaryeye.widget.HexEditorView
+					android:id="@+id/hex"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"/>
+			</HorizontalScrollView>
 		</LinearLayout>
 	</de.markusfisch.android.binaryeye.widget.ConfinedScrollView>
 	<androidx.coordinatorlayout.widget.CoordinatorLayout

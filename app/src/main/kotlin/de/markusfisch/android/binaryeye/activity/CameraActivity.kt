@@ -7,8 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -17,9 +17,11 @@ import android.view.ViewConfiguration
 import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.Spinner
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.Toolbar
 import androidx.camera.core.Camera
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
@@ -32,10 +34,14 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import androidx.core.view.children
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import de.markusfisch.android.binaryeye.R
@@ -47,12 +53,21 @@ import de.markusfisch.android.binaryeye.app.db
 import de.markusfisch.android.binaryeye.app.hasBluetoothPermission
 import de.markusfisch.android.binaryeye.app.hasCameraPermission
 import de.markusfisch.android.binaryeye.app.prefs
+import de.markusfisch.android.binaryeye.app.shortcutProfile
+import de.markusfisch.android.binaryeye.automation.buildUrl
 import de.markusfisch.android.binaryeye.automation.runAutomatedActions
 import de.markusfisch.android.binaryeye.bluetooth.sendBluetoothAsync
 import de.markusfisch.android.binaryeye.camera.availableDefaultCameras
 import de.markusfisch.android.binaryeye.camera.cameraSelector
+import de.markusfisch.android.binaryeye.camera.encodeScanImage
+import de.markusfisch.android.binaryeye.content.ScanSequence
 import de.markusfisch.android.binaryeye.content.copyToClipboard
+import de.markusfisch.android.binaryeye.content.isSequencePart
 import de.markusfisch.android.binaryeye.content.startIntentOrToast
+import de.markusfisch.android.binaryeye.database.Scan
+import de.markusfisch.android.binaryeye.database.ScanContent
+import de.markusfisch.android.binaryeye.database.resultText
+import de.markusfisch.android.binaryeye.database.scanText
 import de.markusfisch.android.binaryeye.database.toScan
 import de.markusfisch.android.binaryeye.fragment.withLocalNetworkPermission
 import de.markusfisch.android.binaryeye.graphics.FrameMetrics
@@ -64,30 +79,38 @@ import de.markusfisch.android.binaryeye.graphics.setFrameToView
 import de.markusfisch.android.binaryeye.kdeconnect.sendToKdeConnect
 import de.markusfisch.android.binaryeye.media.releaseToneGenerators
 import de.markusfisch.android.binaryeye.net.ContinuousScanSession
-import de.markusfisch.android.binaryeye.net.isHttpCallback
 import de.markusfisch.android.binaryeye.net.isContinuousScanDeeplink
+import de.markusfisch.android.binaryeye.net.isHttpCallback
 import de.markusfisch.android.binaryeye.net.isScanDeeplink
+import de.markusfisch.android.binaryeye.net.returnTargetLabel
+import de.markusfisch.android.binaryeye.net.scanImageMaxSize
 import de.markusfisch.android.binaryeye.net.sendAsync
-import de.markusfisch.android.binaryeye.net.urlEncode
+import de.markusfisch.android.binaryeye.net.shouldSendScanImage
 import de.markusfisch.android.binaryeye.os.showWhenLocked
 import de.markusfisch.android.binaryeye.preference.Preferences
+import de.markusfisch.android.binaryeye.text.toRegexOrNull
 import de.markusfisch.android.binaryeye.view.errorFeedback
 import de.markusfisch.android.binaryeye.view.initBars
 import de.markusfisch.android.binaryeye.view.scanFeedback
 import de.markusfisch.android.binaryeye.view.setPaddingFromWindowInsets
 import de.markusfisch.android.binaryeye.widget.DetectorView
 import de.markusfisch.android.binaryeye.widget.toast
-import de.markusfisch.android.binaryeye.zxingcpp.migrateBarcodeFormatName
+import de.markusfisch.android.binaryeye.zxingcpp.readOrNull
+import de.markusfisch.android.binaryeye.zxingcpp.toBarcodeFormatOrNull
 import de.markusfisch.android.zxingcpp.ZxingCpp
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
 import de.markusfisch.android.zxingcpp.ZxingCpp.Binarizer
 import de.markusfisch.android.zxingcpp.ZxingCpp.ReaderOptions
 import de.markusfisch.android.zxingcpp.ZxingCpp.Result
 import de.markusfisch.android.zxingcpp.ZxingCpp.TextMode
-import java.io.FileInputStream
-import java.util.Scanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -96,12 +119,11 @@ import kotlin.math.roundToInt
 class CameraActivity : AppCompatActivity() {
 	private val analyzerExecutor: ExecutorService =
 		Executors.newSingleThreadExecutor()
+
+	// analyzeImage() sets the options that can change for every frame.
 	private val readerOptions = ReaderOptions(
-		tryHarder = prefs.tryHarder,
-		tryRotate = prefs.autoRotate,
 		tryInvert = true,
 		tryDownscale = true,
-		maxNumberOfSymbols = 1,
 		textMode = TextMode.PLAIN
 	)
 
@@ -109,21 +131,27 @@ class CameraActivity : AppCompatActivity() {
 	private lateinit var detectorView: DetectorView
 	private lateinit var zoomBar: SeekBar
 	private lateinit var flashFab: FloatingActionButton
+	private lateinit var cancelSequenceFab: FloatingActionButton
 
 	private var cameraProvider: ProcessCameraProvider? = null
 	private var camera: Camera? = null
 	private var preview: Preview? = null
 	private var imageAnalysis: ImageAnalysis? = null
+	private var sharedTextImport: Job? = null
 	private var currentProfile = prefs.profile
 	private var shouldStoreSettings = true
 	private var formatsToRead = setOf<BarcodeFormat>()
+
+	@Volatile
 	private var decoding = true
+	private val framePending = AtomicBoolean()
 	private var returnResult = false
 	private var returnUrlTemplate: String? = null
 	private var continuousScan = false
 	private var callbackUrl: String? = null
 	private lateinit var callbackSession: ContinuousScanSession
 	private var callbackDialog: AlertDialog? = null
+
 	@Volatile
 	private var callbackDelay = false
 	private val continuousBack = object : OnBackPressedCallback(false) {
@@ -136,9 +164,21 @@ class CameraActivity : AppCompatActivity() {
 	private var bulkMode = prefs.bulkMode
 	private var restrictFormat: String? = null
 	private var searchTerm: Regex? = null
-	private var ignoreNext: String? = null
+
+	@Volatile
+	private var ignoreNext: ScanContent? = null
+
+	// The last code that didn't match the search term, so its error
+	// isn't repeated for every frame. Kept apart from ignoreNext, so it
+	// can't replace the code that was just accepted.
+	private var ignoreMismatch: ScanContent? = null
 	private var requestCameraPermission = true
 	private var useLocalAverage = false
+
+	private var activeSequence: ScanSequence? = null
+
+	// Suppress repeated parts until a different scan is accepted.
+	private var completedSequence: ScanSequence? = null
 
 	@Volatile
 	private var cameraViewSnapshot = CameraViewSnapshot()
@@ -224,10 +264,14 @@ class CameraActivity : AppCompatActivity() {
 		detectorView = findViewById(R.id.detector_view)
 		zoomBar = findViewById(R.id.zoom)
 		flashFab = findViewById(R.id.flash)
+		cancelSequenceFab = findViewById(R.id.cancel_sequence)
 
 		initPreviewView()
 		initZoomBar()
 		initDetectorView()
+		cancelSequenceFab.setOnClickListener {
+			cancelActiveSequence()
+		}
 		callbackSession = ViewModelProvider(this)[ContinuousScanSession::class.java]
 		setReturnTarget(intent)
 		if (!callbackSession.configured) {
@@ -236,10 +280,14 @@ class CameraActivity : AppCompatActivity() {
 		onBackPressedDispatcher.addCallback(this, continuousBack)
 		callbackSession.state.observe(this) { updateCallbackState() }
 
-		if (intent?.action == Intent.ACTION_SEND &&
-			intent.type?.startsWith("text/") == true
-		) {
-			handleSendText(intent)
+		handleSendText(intent)
+		if (state == null) {
+			// onResume() recreates the activity if the profile changed.
+			intent?.shortcutProfile()?.let { name ->
+				if (isKnownProfile(name)) {
+					prefs.load(this, name)
+				}
+			}
 		}
 	}
 
@@ -249,10 +297,20 @@ class CameraActivity : AppCompatActivity() {
 			toast(R.string.background_request_failed)
 			return
 		}
+		sharedTextImport?.cancel()
 		setIntent(intent)
 		setReturnTarget(intent)
 		callbackSession.configure(callbackUrl)
+		handleSendText(intent)
+		intent.shortcutProfile()?.let { name ->
+			if (isKnownProfile(name) && name != (currentProfile ?: "")) {
+				switchProfile(name)
+			}
+		}
 	}
+
+	private fun isKnownProfile(name: String) = name.isEmpty() ||
+			name in prefs.profiles
 
 	override fun onDestroy() {
 		super.onDestroy()
@@ -263,6 +321,9 @@ class CameraActivity : AppCompatActivity() {
 
 	override fun onResume() {
 		super.onResume()
+		if (isFinishing || sharedTextImport?.isActive == true) {
+			return
+		}
 		if (firstStart()) {
 			startActivity(Intent(this, WelcomeActivity::class.java))
 			return
@@ -330,6 +391,14 @@ class CameraActivity : AppCompatActivity() {
 	}
 
 	private fun updateTitle() {
+		activeSequence?.let { sequence ->
+			title = getString(
+				R.string.read_sequence,
+				sequence.count,
+				sequence.size
+			)
+			return
+		}
 		if (searchTerm != null || restrictFormat != null) {
 			title = getString(
 				R.string.scan_for,
@@ -371,6 +440,29 @@ class CameraActivity : AppCompatActivity() {
 		if (wasContinuous && !continuousScan) {
 			bulkMode = prefs.bulkMode
 		}
+		// In continuous mode, scans aren't sent to the return URL.
+		showReturnTarget(
+			returnUrlTemplate?.takeUnless { continuousScan }
+				?.let(::returnTargetLabel)
+		)
+	}
+
+	private fun showReturnTarget(label: String?) {
+		supportActionBar?.subtitle = label
+		if (label == null) {
+			return
+		}
+		// Toolbar doesn't give access to its subtitle view.
+		val view = findViewById<Toolbar>(R.id.toolbar).children
+			.filterIsInstance<TextView>()
+			.lastOrNull { it.text.toString() == label } ?: return
+		// The end of a host name tells who owns it.
+		view.ellipsize = TextUtils.TruncateAt.START
+		val size = view.textSize.toInt()
+		val icon = ContextCompat.getDrawable(this, R.drawable.ic_action_forward)
+		icon?.setBounds(0, 0, size, size)
+		view.compoundDrawablePadding = size / 4
+		view.setCompoundDrawablesRelative(icon, null, null, null)
 	}
 
 	private fun finishContinuousScan() {
@@ -393,11 +485,13 @@ class CameraActivity : AppCompatActivity() {
 			ContinuousScanSession.State.APPROVAL -> {
 				val valid = isHttpCallback(callbackUrl!!)
 				callbackDialog = MaterialAlertDialogBuilder(this)
-					.setTitle(if (valid) {
-						R.string.send_scan_active
-					} else {
-						R.string.background_request_failed
-					})
+					.setTitle(
+						if (valid) {
+							R.string.send_scan_active
+						} else {
+							R.string.background_request_failed
+						}
+					)
 					.setMessage(callbackUrl)
 					.setCancelable(false)
 					.setPositiveButton(android.R.string.ok) { _, _ ->
@@ -415,10 +509,12 @@ class CameraActivity : AppCompatActivity() {
 				errorFeedback()
 				callbackDialog = MaterialAlertDialogBuilder(this)
 					.setTitle(R.string.background_request_failed)
-					.setMessage(listOfNotNull(
-						callbackSession.lastText,
-						callbackSession.error
-					).joinToString("\n\n"))
+					.setMessage(
+						listOfNotNull(
+							callbackSession.lastText,
+							callbackSession.error
+						).joinToString("\n\n")
+					)
 					.setCancelable(false)
 					.setPositiveButton(R.string.send_again) { _, _ -> callbackSession.retry() }
 					.setNegativeButton(android.R.string.cancel) { _, _ -> finishContinuousScan() }
@@ -426,8 +522,8 @@ class CameraActivity : AppCompatActivity() {
 			}
 
 			ContinuousScanSession.State.READY -> {
-				if (prefs.ignoreDuplicates() != Preferences.Companion.IgnoreDuplicates.Never) {
-					ignoreNext = callbackSession.lastText
+				if (prefs.ignoreDuplicates().skipsRepeatedScans) {
+					ignoreNext = callbackSession.lastScan
 				}
 				callbackDelay = true
 				detectorView.postDelayed({
@@ -442,6 +538,8 @@ class CameraActivity : AppCompatActivity() {
 
 	override fun onPause() {
 		super.onPause()
+		resetActiveSequence()
+		completedSequence = null
 		unbindCameraUseCases()
 		if (shouldStoreSettings) {
 			storeSettings()
@@ -470,7 +568,7 @@ class CameraActivity : AppCompatActivity() {
 		selectedCamera = savedState.getString(SELECTED_CAMERA, selectedCamera)
 		bulkMode = savedState.getBoolean(BULK_MODE)
 		restrictFormat = savedState.getString(RESTRICT_FORMAT)
-		searchTerm = savedState.getString(SEARCH_TERM)?.toRegex()
+		searchTerm = savedState.getString(SEARCH_TERM)?.toSearchTerm()
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -637,11 +735,12 @@ class CameraActivity : AppCompatActivity() {
 					null
 				}
 				if (!term.isEmpty()) {
-					searchTerm = term.toRegex()
+					searchTerm = term.toSearchTerm()
 				} else {
 					searchTerm = null
 				}
 				ignoreNext = null
+				ignoreMismatch = null
 				updateHintsAndTitle()
 			}
 			.setNegativeButton(android.R.string.cancel) { _, _ ->
@@ -681,47 +780,67 @@ class CameraActivity : AppCompatActivity() {
 		refreshIfProfileChanged()
 	}
 
-	private fun handleSendText(intent: Intent) {
+	private fun handleSendText(intent: Intent?) {
+		if (intent?.action != Intent.ACTION_SEND ||
+			intent.type?.startsWith("text/") != true
+		) {
+			return
+		}
 		val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-
-		if (text?.isEmpty() == false) {
-			startActivity(EncodeActivity.newIntent(this, text).apply {
-				addFlags(
-					Intent.FLAG_ACTIVITY_NO_HISTORY or
-							Intent.FLAG_ACTIVITY_CLEAR_TASK or
-							Intent.FLAG_ACTIVITY_NEW_TASK
-				)
-			})
-			finish()
+		if (!text.isNullOrEmpty()) {
+			composeSharedText(text)
 			return
 		}
 
-		// Read text from file.
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			@Suppress("DEPRECATION")
-			intent.getParcelableExtra(Intent.EXTRA_STREAM) as Uri?
-		} else {
-			intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-		}?.let { textUri ->
-			val file = contentResolver.openFileDescriptor(textUri, "r")
-			if (file != null) {
-				val fs = FileInputStream(file.fileDescriptor)
-				val scn = Scanner(fs).useDelimiter("\\A")
-				if (scn.hasNext()) {
-					startActivity(
-						EncodeActivity.newIntent(this, scn.next()).apply {
-							addFlags(
-								Intent.FLAG_ACTIVITY_NO_HISTORY or
-										Intent.FLAG_ACTIVITY_CLEAR_TASK or
-										Intent.FLAG_ACTIVITY_NEW_TASK
-							)
-						}
-					)
-					finish()
+		val uri = IntentCompat.getParcelableExtra(
+			intent, Intent.EXTRA_STREAM, Uri::class.java
+		) ?: return
+		sharedTextImport = lifecycleScope.launch {
+			val imported = withContext(Dispatchers.IO) { readSharedText(uri) }
+			lifecycle.withResumed {
+				if (isFinishing) {
+					return@withResumed
 				}
-				file.close()
+				if (imported.isNullOrEmpty()) {
+					toast(R.string.error_no_content)
+					finish()
+				} else {
+					composeSharedText(imported)
+				}
 			}
 		}
+	}
+
+	private fun readSharedText(uri: Uri): String? = try {
+		contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+			val buffer = CharArray(MAX_SHARED_TEXT_LENGTH + 1)
+			var length = 0
+			while (length < buffer.size) {
+				val count = reader.read(buffer, length, buffer.size - length)
+				if (count < 0) {
+					break
+				}
+				length += count
+			}
+			if (length <= MAX_SHARED_TEXT_LENGTH) String(buffer, 0, length) else null
+		}
+	} catch (_: IOException) {
+		null
+	} catch (_: SecurityException) {
+		null
+	} catch (_: IllegalArgumentException) {
+		null
+	}
+
+	private fun composeSharedText(text: String) {
+		startActivity(EncodeActivity.newIntent(this, text).apply {
+			addFlags(
+				Intent.FLAG_ACTIVITY_NO_HISTORY or
+						Intent.FLAG_ACTIVITY_CLEAR_TASK or
+						Intent.FLAG_ACTIVITY_NEW_TASK
+			)
+		})
+		finish()
 	}
 
 	private fun initPreviewView() {
@@ -881,7 +1000,7 @@ class CameraActivity : AppCompatActivity() {
 				.build()
 
 			imageAnalysis.setAnalyzer(analyzerExecutor) { image ->
-				analyzeImage(image)
+				analyzeImage(image, imageAnalysis)
 			}
 
 			var cameraSelector = cameraSelector(selectedCamera)
@@ -908,9 +1027,9 @@ class CameraActivity : AppCompatActivity() {
 				this.preview = preview
 				this.imageAnalysis = imageAnalysis
 				ignoreNext = if (callbackUrl != null &&
-					prefs.ignoreDuplicates() != Preferences.Companion.IgnoreDuplicates.Never
+					prefs.ignoreDuplicates().skipsRepeatedScans
 				) {
-					callbackSession.lastText
+					callbackSession.lastScan
 				} else {
 					null
 				}
@@ -927,9 +1046,9 @@ class CameraActivity : AppCompatActivity() {
 		}, ContextCompat.getMainExecutor(this))
 	}
 
-	private fun analyzeImage(image: ImageProxy) {
+	private fun analyzeImage(image: ImageProxy, analysis: ImageAnalysis) {
 		try {
-			if (!decoding || callbackSession.blocked || callbackDelay) {
+			if (!decoding || callbackSession.blocked || callbackDelay || framePending.get()) {
 				return
 			}
 			val frameMetrics = FrameMetrics(
@@ -940,56 +1059,199 @@ class CameraActivity : AppCompatActivity() {
 			val frameMapping = getFrameMapping(frameMetrics) ?: return
 			useLocalAverage = useLocalAverage xor true
 			val yPlane = image.planes[0]
-			ZxingCpp.readYBuffer(
-				yPlane.buffer,
-				yPlane.rowStride,
-				frameMapping.frameRoi,
-				frameMetrics.orientation,
-				readerOptions.apply {
-					binarizer = if (useLocalAverage) {
-						Binarizer.LOCAL_AVERAGE
-					} else {
-						Binarizer.GLOBAL_HISTOGRAM
-					}
-					formats = formatsToRead
-					tryHarder = prefs.tryHarder
-					tryRotate = prefs.autoRotate
+			val options = readerOptions.apply {
+				binarizer = if (useLocalAverage) {
+					Binarizer.LOCAL_AVERAGE
+				} else {
+					Binarizer.GLOBAL_HISTOGRAM
 				}
-			)?.firstOrNull()?.let { result ->
-				handleDecodeResult(result, frameMapping)
+				formats = formatsToRead
+				tryHarder = prefs.tryHarder
+				tryRotate = prefs.autoRotate
+				// Stopping at the first code is faster, so only ask
+				// for more if the first one may be rejected.
+				maxNumberOfSymbols = if (mayRejectResults()) {
+					MAX_SYMBOLS_PER_FRAME
+				} else {
+					1
+				}
+			}
+			val results = readOrNull {
+				ZxingCpp.readYBuffer(
+					yPlane.buffer,
+					yPlane.rowStride,
+					frameMapping.frameRoi,
+					frameMetrics.orientation,
+					options
+				)
+			}.orEmpty()
+			if (results.isNotEmpty()) {
+				val term = searchTerm
+				val scanImage = if (shouldSendScanImage() && activeSequence == null &&
+					results.any { result ->
+						!result.isSequencePart() &&
+								(term == null || result.resultText.matchesSearchTerm(term)) &&
+								passesScanFilters(result, frameMapping)
+					}
+				) {
+					image.encodeScanImage(scanImageMaxSize())
+				} else {
+					null
+				}
+				framePending.set(true)
+				ContextCompat.getMainExecutor(this).execute {
+					try {
+						if (analysis === imageAnalysis && decoding && !isFinishing &&
+							!isDestroyed && !callbackSession.blocked && !callbackDelay
+						) {
+							handleFrameResults(results.asIterable(), frameMapping, scanImage)
+						}
+					} finally {
+						framePending.set(false)
+					}
+				}
 			}
 		} finally {
 			image.close()
 		}
 	}
 
-	private fun handleDecodeResult(
-		result: Result,
-		frameMapping: CameraFrameMapping
+	// Read from the analyzer thread without synchronization, which at
+	// worst reads one frame with a different number of symbols.
+	private fun mayRejectResults() = ignoreNext != null ||
+			searchTerm != null ||
+			prefs.showCrosshairs ||
+			activeSequence != null ||
+			completedSequence != null
+
+	private fun handleFrameResults(
+		results: Iterable<Result>,
+		frameMapping: CameraFrameMapping,
+		scanImage: kotlin.Result<ByteArray>?
 	) {
-		val text = result.text
-		if (text == ignoreNext) {
-			return
-		}
 		val term = searchTerm
-		if (term != null &&
-			!text.matches(term) &&
-			!text.contains(term)
-		) {
-			ignoreNext = text
-			cameraView.post {
+		var mismatch: Result? = null
+		for (result in results) {
+			// Parts of a sequence only hold a piece of the text, so the
+			// search term is checked once the sequence is complete.
+			if (term != null && !result.isSequencePart() &&
+				!result.resultText.matchesSearchTerm(term)
+			) {
+				mismatch = mismatch ?: result
+			} else if (handleDecodeResult(result, frameMapping, scanImage)) {
+				return
+			}
+		}
+		mismatch?.let { result ->
+			if (ignoreMismatch?.matches(
+					result.scanText,
+					result.format.name,
+					result.rawBytes
+				) != true
+			) {
+				ignoreMismatch = result.scanContent()
 				errorFeedback()
 				toast(R.string.does_not_match_search_term)
 			}
-			return
 		}
-		if (prefs.showCrosshairs &&
-			!resultTouchesHorizontalCrosshair(result, frameMapping)
-		) {
-			return
+	}
+
+	private fun passesScanFilters(result: Result, frameMapping: CameraFrameMapping) =
+		ignoreNext?.matches(result.scanText, result.format.name, result.rawBytes) != true &&
+				(!prefs.showCrosshairs || resultTouchesHorizontalCrosshair(result, frameMapping))
+
+	private fun handleDecodeResult(
+		result: Result,
+		frameMapping: CameraFrameMapping,
+		scanImage: kotlin.Result<ByteArray>?
+	): Boolean {
+		if (!passesScanFilters(result, frameMapping)) {
+			return false
 		}
+		if (activeSequence != null || result.isSequencePart()) {
+			return addSequencePart(result.toScan(), result, frameMapping)
+		}
+		completedSequence = null
 		decoding = false
-		postResult(result, frameMapping)
+		detectorView.update(
+			frameMapping.matrix.mapPosition(result.position, detectorView.coordinates)
+		)
+		scanFeedback()
+		// The filters can change between analysis and delivery, so there
+		// may be no image for this scan. Forward it without one then.
+		deliverScan(result.toScan(), result.resultText, result.orientation, scanImage = scanImage)
+		return true
+	}
+
+	private fun addSequencePart(
+		scan: Scan,
+		result: Result,
+		frameMapping: CameraFrameMapping
+	): Boolean {
+		if (completedSequence?.containsPart(scan) == true) {
+			return false
+		}
+		val current = activeSequence
+		val sequence = if (current == null) {
+			ScanSequence.startWith(scan)?.also { activeSequence = it } ?: return false
+		} else {
+			if (!current.add(scan)) {
+				return false
+			}
+			current
+		}
+		completedSequence = null
+		detectorView.update(
+			frameMapping.matrix.mapPosition(
+				result.position,
+				detectorView.coordinates
+			)
+		)
+		scanFeedback()
+		if (sequence.isComplete) {
+			completedSequence = sequence
+			resetActiveSequence()
+			val merged = sequence.merge()
+			val term = searchTerm
+			if (term != null && !merged.text.matchesSearchTerm(term)) {
+				errorFeedback()
+				toast(R.string.does_not_match_search_term)
+				return true
+			}
+			decoding = false
+			deliverScan(
+				merged,
+				orientation = result.orientation,
+				replayScans = sequence.orderedParts()
+			)
+		} else {
+			updateSequenceUi()
+		}
+		return true
+	}
+
+	private fun cancelActiveSequence() {
+		val scan = activeSequence?.lastPart ?: return
+		resetActiveSequence()
+		decoding = false
+		deliverScan(scan, orientation = 0)
+	}
+
+	private fun resetActiveSequence() {
+		if (activeSequence == null) {
+			return
+		}
+		activeSequence = null
+		updateSequenceUi()
+	}
+
+	private fun updateSequenceUi() {
+		cancelSequenceFab.visibility = if (activeSequence != null) {
+			View.VISIBLE
+		} else {
+			View.GONE
+		}
+		updateTitle()
 	}
 
 	private fun resultTouchesHorizontalCrosshair(
@@ -1086,105 +1348,184 @@ class CameraActivity : AppCompatActivity() {
 		)
 	}
 
-	private fun postResult(
-		result: Result,
-		frameMapping: CameraFrameMapping
+	private fun deliverScan(
+		scan: Scan,
+		text: String = scan.text,
+		orientation: Int,
+		replayScans: List<Scan> = emptyList(),
+		scanImage: kotlin.Result<ByteArray>? = null
 	) {
-		cameraView.post {
-			if (isFinishing || isDestroyed) {
-				return@post
+		if (continuousScan && callbackUrl != null) {
+			showResult(scan, text, true, scanImage = scanImage)
+			if (prefs.showToastInBulkMode) {
+				toast(bulkToastText(scan, text))
 			}
-			detectorView.update(
-				frameMapping.matrix.mapPosition(
-					result.position,
-					detectorView.coordinates
+			callbackSession.submit(scan)
+			return
+		}
+		val returnUri = returnUrlTemplate?.takeUnless { continuousScan }?.let {
+			try {
+				completeUrl(it, scan, text)
+			} catch (e: Exception) {
+				e.message?.let { message ->
+					toast(message)
+				}
+				null
+			}
+		}
+		when {
+			returnResult -> {
+				setResult(RESULT_OK, getReturnIntent(scan, text, orientation))
+				finish()
+			}
+
+			returnUri != null -> {
+				startIntentOrToast(
+					Intent(Intent.ACTION_VIEW, returnUri)
 				)
-			)
-			scanFeedback()
-			if (continuousScan && callbackUrl != null) {
-				showResult(result, true)
-				if (prefs.showToastInBulkMode) {
-					toast(result.text)
-				}
-				callbackSession.submit(result.toScan())
-				return@post
 			}
-			val returnUri = returnUrlTemplate?.takeUnless { continuousScan }?.let {
-				try {
-					completeUrl(it, result)
-				} catch (e: Exception) {
-					e.message?.let { message ->
-						toast(message)
-					}
-					null
+
+			else -> {
+				if (importProfile(text)) {
+					return
 				}
-			}
-			when {
-				returnResult -> {
-					setResult(RESULT_OK, getReturnIntent(result))
+				showResult(scan, text, bulkMode, replayScans, scanImage)
+				// If this app was invoked via a deep link but without
+				// a return URI, we probably don't want to return to
+				// the camera screen after scanning, but to the caller.
+				if (finishAfterShowingResult) {
 					finish()
 				}
-
-				returnUri != null -> {
-					startIntentOrToast(
-						Intent(Intent.ACTION_VIEW, returnUri)
-					)
+			}
+		}
+		if (bulkMode) {
+			when (prefs.ignoreDuplicates()) {
+				Preferences.Companion.IgnoreDuplicates.Consecutive,
+				Preferences.Companion.IgnoreDuplicates.Any,
+				Preferences.Companion.IgnoreDuplicates.AnyInDefaultGroup -> {
+					ignoreNext = scan.scanContent()
 				}
 
 				else -> {
-					if (importProfile(result.text)) {
-						return@post
-					}
-					showResult(result, bulkMode)
-					// If this app was invoked via a deep link but without
-					// a return URI, we probably don't want to return to
-					// the camera screen after scanning, but to the caller.
-					if (finishAfterShowingResult) {
-						finish()
-					}
 				}
 			}
-			if (bulkMode) {
-				when (prefs.ignoreDuplicates()) {
-					Preferences.Companion.IgnoreDuplicates.Consecutive,
-					Preferences.Companion.IgnoreDuplicates.Any,
-					Preferences.Companion.IgnoreDuplicates.AnyInDefaultGroup -> {
-						ignoreNext = result.text
-					}
+			if (prefs.showToastInBulkMode) {
+				toast(bulkToastText(scan, text))
+			}
+			detectorView.postDelayed({
+				decoding = true
+			}, prefs.bulkModeDelay.toLong())
+		}
+	}
 
-					else -> {
-					}
-				}
-				if (prefs.showToastInBulkMode) {
-					toast(result.text)
-				}
-				detectorView.postDelayed({
-					decoding = true
-				}, prefs.bulkModeDelay.toLong())
-			}
+	// Show how often a code was counted so far.
+	private fun bulkToastText(scan: Scan, text: String): String {
+		if (scan.id < 1 ||
+			prefs.ignoreDuplicates() != Preferences.Companion.IgnoreDuplicates.Count
+		) {
+			return text
+		}
+		val quantity = db.getQuantity(scan.id)
+		return if (quantity > 1) {
+			getString(R.string.bulk_toast_quantity, text, quantity)
+		} else {
+			text
 		}
 	}
 
 	private fun importProfile(text: String): Boolean {
-		val name = prefs.importProfile(this, text) ?: return false
-		MaterialAlertDialogBuilder(this)
-			.setMessage(getString(R.string.profile_import_set_default, name))
-			.setPositiveButton(android.R.string.ok) { _, _ ->
-				switchProfile(name)
+		val profile = prefs.parseProfileImport(text) ?: return false
+		val preview = buildList {
+			add(getString(R.string.profile_import_set_default))
+			if (profile.openWithUrl.isNotEmpty()) {
+				add(getString(R.string.profile_import_open_with, profile.openWithUrl))
 			}
+			if (profile.defaultSearchUrl.isNotEmpty()) {
+				add(getString(R.string.profile_import_search, profile.defaultSearchUrl))
+			}
+			if (profile.opensImmediately || profile.usesKdeConnect || profile.actions.isNotEmpty()) {
+				add(getString(R.string.profile_import_disabled_options))
+			}
+		}.joinToString("\n\n")
+
+		fun save(allowUrl: Boolean, allowBluetooth: Boolean) {
+			decoding = true
+			if (prefs.importProfile(this, profile, allowUrl, allowBluetooth)) {
+				switchProfile(profile.name)
+			} else {
+				toast(R.string.profile_invalid_name)
+			}
+		}
+
+		fun confirmBluetooth(allowUrl: Boolean) {
+			val host = profile.bluetoothHost
+			if (host == null) {
+				save(allowUrl, false)
+			} else {
+				confirmImportedForwarding(
+					getString(R.string.send_scan_bluetooth),
+					getString(R.string.profile_import_bluetooth, host)
+				) { allowBluetooth -> save(allowUrl, allowBluetooth) }
+			}
+		}
+
+		var accepted = false
+		MaterialAlertDialogBuilder(this)
+			.setTitle(getString(R.string.current_profile, profile.name))
+			.setMessage(preview)
+			.setPositiveButton(android.R.string.ok) { _, _ -> accepted = true }
 			.setNegativeButton(android.R.string.cancel, null)
 			.setOnDismissListener {
-				decoding = true
+				if (!accepted) {
+					decoding = true
+				} else {
+					val url = profile.forwardingUrl
+					if (url == null) {
+						confirmBluetooth(false)
+					} else {
+						var message = getString(R.string.profile_import_forward_url, url)
+						if (profile.sendsCameraImages) {
+							message += "\n\n" + getString(R.string.profile_import_forward_images)
+						}
+						confirmImportedForwarding(
+							getString(R.string.send_scan_active),
+							message
+						) { allowUrl -> confirmBluetooth(allowUrl) }
+					}
+				}
 			}
 			.show()
 		return true
 	}
 
+	private fun confirmImportedForwarding(
+		title: String,
+		message: String,
+		onDecision: (Boolean) -> Unit
+	) {
+		var decision: Boolean? = null
+		MaterialAlertDialogBuilder(this)
+			.setTitle(title)
+			.setMessage(message)
+			.setPositiveButton(R.string.profile_import_allow_forwarding) { _, _ ->
+				decision = true
+			}
+			.setNegativeButton(R.string.profile_import_skip_forwarding) { _, _ ->
+				decision = false
+			}
+			.setOnDismissListener {
+				decision?.let(onDecision) ?: run { decoding = true }
+			}
+			.show()
+	}
+
 	companion object {
 		private const val DONE = -1
+		private const val MAX_SHARED_TEXT_LENGTH = 64 * 1024
 		private const val CALLBACK_STATE = "callback_state"
 		private const val PICK_FILE_RESULT_CODE = 1
 		private const val INITIAL_ZOOM = 0
+		private const val MAX_SYMBOLS_PER_FRAME = 32
 		private const val ZOOM_LEVEL = "zoom"
 		private const val SELECTED_CAMERA = "selected_camera"
 		private const val BULK_MODE = "bulk_mode"
@@ -1193,25 +1534,41 @@ class CameraActivity : AppCompatActivity() {
 	}
 }
 
-fun Set<String>.toFormatSet(): Set<BarcodeFormat> = map {
-	BarcodeFormat.valueOf(it.migrateBarcodeFormatName())
+// Unknown names are skipped.
+fun Set<String>.toFormatSet(): Set<BarcodeFormat> = mapNotNull {
+	it.toBarcodeFormatOrNull()
 }.toSet()
 
 fun FragmentActivity.showResult(
 	result: Result,
 	bulkMode: Boolean = false,
+) = showResult(result.toScan(), result.resultText, bulkMode)
+
+internal fun FragmentActivity.showResult(
+	scan: Scan,
+	text: String,
+	bulkMode: Boolean = false,
+	replayScans: List<Scan> = emptyList(),
+	scanImage: kotlin.Result<ByteArray>? = null,
 ) {
 	if (prefs.copyImmediately) {
-		copyToClipboard(result.text)
+		copyToClipboard(text)
 	}
-	val scan = result.toScan()
 	if (prefs.useHistory &&
 		!prefs.shouldIgnoreHistoryContent(scan.text, scan.format.name)
 	) {
 		scan.id = db.insertScan(scan)
 	}
-	if (prefs.sendScanActive && prefs.sendScanUrl.isNotEmpty()) {
-		sendAsync(scan) { code, body ->
+	var openedInBrowser = false
+	val image = scanImage.takeIf { shouldSendScanImage() }
+	if (image?.isFailure == true) {
+		errorFeedback()
+		toast(R.string.send_scan_image_failed)
+	} else if (prefs.sendScanActive && prefs.sendScanUrl.isNotEmpty()) {
+		openedInBrowser = sendAsync(
+			scan,
+			image = image?.getOrNull()
+		) { code, body ->
 			if (code == null || code < 200 || code > 299) {
 				errorFeedback()
 			}
@@ -1254,29 +1611,50 @@ fun FragmentActivity.showResult(
 	) {
 		return
 	}
+	// Don't cover the browser with another activity.
+	if (openedInBrowser) {
+		return
+	}
 	if (runAutomatedActions(scan)) {
 		return
 	}
 	if (!bulkMode) {
-		startActivity(DecodeActivity.newIntent(this, scan, showWhenLocked = true))
+		startActivity(
+			DecodeActivity.newIntent(
+				this,
+				scan,
+				showWhenLocked = true,
+				replayScans = replayScans
+			)
+		)
 	}
 }
 
-private fun getReturnIntent(result: Result) = Intent().apply {
-	putExtra("SCAN_RESULT", result.text)
-	putExtra("SCAN_RESULT_FORMAT", result.format.toString())
-	putExtra("SCAN_RESULT_ORIENTATION", result.orientation)
-	putExtra("SCAN_RESULT_ERROR_CORRECTION_LEVEL", result.ecLevel)
-	if (result.rawBytes.isNotEmpty()) {
-		putExtra("SCAN_RESULT_BYTES", result.rawBytes)
+private fun Result.scanContent() = ScanContent(scanText, format.name, rawBytes)
+
+private fun Scan.scanContent() = ScanContent(text, format.name, raw)
+
+// The term is searched for as it is if it isn't a valid regular
+// expression, like "*" or "(".
+internal fun String.toSearchTerm() = toRegexOrNull() ?: Regex(this, RegexOption.LITERAL)
+
+internal fun String.matchesSearchTerm(term: Regex) = contains(term)
+
+private fun Result.isSequencePart() = isSequencePart(sequenceSize, sequenceIndex)
+
+private fun getReturnIntent(
+	scan: Scan,
+	text: String,
+	orientation: Int
+) = Intent().apply {
+	putExtra("SCAN_RESULT", text)
+	putExtra("SCAN_RESULT_FORMAT", scan.format.toString())
+	putExtra("SCAN_RESULT_ORIENTATION", orientation)
+	putExtra("SCAN_RESULT_ERROR_CORRECTION_LEVEL", scan.errorCorrectionLevel)
+	scan.raw?.takeIf { it.isNotEmpty() }?.let {
+		putExtra("SCAN_RESULT_BYTES", it)
 	}
 }
 
-private fun completeUrl(urlTemplate: String, result: Result) = (
-		urlTemplate
-			.replace("{RESULT}", result.text.urlEncode())
-			.replace("{RESULT_BYTES}", result.rawBytes.toHexString())
-			.replace("{FORMAT}", result.format.name.urlEncode())
-			// And support {CODE} from the old ZXing app, too.
-			.replace("{CODE}", result.text.urlEncode())
-		).toUri()
+private fun completeUrl(urlTemplate: String, scan: Scan, text: String) =
+	urlTemplate.buildUrl(scan, text).toUri()

@@ -45,7 +45,8 @@ private fun exportCsv(
 		Database.SCANS_GTIN_COUNTRY,
 		Database.SCANS_GTIN_ADD_ON,
 		Database.SCANS_GTIN_PRICE,
-		Database.SCANS_GTIN_ISSUE_NUMBER
+		Database.SCANS_GTIN_ISSUE_NUMBER,
+		Database.SCANS_QUANTITY
 	)
 	val indices = columns.map {
 		cursor.getColumnIndex(it)
@@ -76,23 +77,27 @@ private fun Cursor.toCsvRecord(
 	indices: List<Int>,
 	delimiter: String,
 	deviation: Pair<Int, String>?
-): ByteArray {
-	val sb = StringBuilder()
-	indices.forEach {
-		val value = if (deviation?.first == it) {
-			deviation.second
-		} else {
-			this.getString(it)
-		}
-		sb.append(value?.quoteAndEscape() ?: "")
-		sb.append(delimiter)
+): ByteArray = indices.joinToString(delimiter, postfix = "\n") {
+	val value = if (deviation?.first == it) {
+		deviation.second
+	} else {
+		getString(it)
 	}
-	sb.append("\n")
-	return sb.toString().toByteArray()
-}
+	value?.quoteAndEscape() ?: ""
+}.toByteArray()
 
-private fun String.quoteAndEscape() = "\"${
-	this
-		.replace("\n", " ")
-		.replace("\"", "\"\"")
-}\""
+private fun String.quoteAndEscape(): String {
+	val first = firstOrNull()
+	val formulaStart = trimStart().firstOrNull()
+	val prefix = if (first == '\t' || first == '\r' || first == '\n' ||
+		formulaStart == '=' || formulaStart == '+' || formulaStart == '-' ||
+		formulaStart == '@' || formulaStart == '＝' || formulaStart == '＋' ||
+		formulaStart == '－' || formulaStart == '＠'
+	) {
+		"'"
+	} else {
+		""
+	}
+	val escaped = replace("\"", "\"\"")
+	return "\"$prefix$escaped\""
+}

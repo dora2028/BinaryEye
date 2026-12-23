@@ -1,6 +1,7 @@
 package de.markusfisch.android.binaryeye.preference
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Point
@@ -12,7 +13,10 @@ import de.markusfisch.android.binaryeye.automation.AutomatedAction
 import de.markusfisch.android.binaryeye.automation.AutomatedAction.Companion.fromJsonArray
 import de.markusfisch.android.binaryeye.automation.AutomatedAction.Companion.toJsonArray
 import de.markusfisch.android.binaryeye.io.ExportPaths
+import de.markusfisch.android.binaryeye.net.isHttpCallback
+import de.markusfisch.android.binaryeye.net.isImageSendType
 import de.markusfisch.android.binaryeye.zxingcpp.migrateBarcodeFormatName
+import de.markusfisch.android.binaryeye.zxingcpp.toBarcodeFormatOrNull
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -105,9 +109,9 @@ class Preferences {
 			apply(DEFAULT_CAMERA, value)
 			field = value
 		}
-	var bulkModeDelay = "500"
-		set(value) {
-			apply(BULK_MODE_DELAY, value)
+	var bulkModeDelay = DEFAULT_BULK_MODE_DELAY
+		private set(value) {
+			apply(BULK_MODE_DELAY, value.toString())
 			field = value
 		}
 	var showToastInBulkMode = true
@@ -242,6 +246,11 @@ class Preferences {
 			apply(DEFAULT_SEARCH_URL, value)
 			field = value
 		}
+	var productLookupUrl = ""
+		set(value) {
+			apply(PRODUCT_LOOKUP_URL, value)
+			field = value
+		}
 	var openWithUrl: String = ""
 		set(value) {
 			apply(OPEN_WITH_URL, value)
@@ -357,20 +366,33 @@ class Preferences {
 		update()
 	}
 
-	fun addProfile(name: String): Boolean {
-		if (!name.matches("^[a-zA-Z0-9_-]+$".toRegex()) ||
-			profiles.contains(name)
-		) {
+	fun addProfile(context: Context, name: String): Boolean {
+		if (!isAvailableProfileName(name)) {
 			return false
 		}
-		profiles.add(name)
-		saveProfiles()
+		// Older versions left the settings of deleted profiles behind.
+		context.getSharedPreferences(name, Context.MODE_PRIVATE).edit { clear() }
+		registerProfile(name)
 		return true
 	}
 
-	fun removeProfile(name: String): Boolean {
+	private fun isAvailableProfileName(name: String): Boolean =
+		name.matches("^[a-zA-Z0-9_-]+$".toRegex()) && name !in profiles
+
+	private fun registerProfile(name: String) {
+		profiles.add(name)
+		saveProfiles()
+	}
+
+	fun removeProfile(context: Context, name: String): Boolean {
 		if (!profiles.remove(name)) {
 			return false
+		}
+		if (name != "${context.packageName}_preferences") {
+			context.getSharedPreferences(name, Context.MODE_PRIVATE).edit { clear() }
+		}
+		if (profile == name) {
+			load(context, null)
 		}
 		saveProfiles()
 		return true
@@ -429,7 +451,7 @@ class Preferences {
 		json.put(TRY_HARDER, p, defaults.tryHarder)
 		json.put(BULK_MODE, p, defaults.bulkMode)
 		json.put(DEFAULT_CAMERA, p, defaults.defaultCamera)
-		json.put(BULK_MODE_DELAY, p, defaults.bulkModeDelay)
+		json.put(BULK_MODE_DELAY, p, defaults.bulkModeDelay.toString())
 		json.put(SHOW_TOAST_IN_BULK_MODE, p, defaults.showToastInBulkMode)
 		json.put(VIBRATE, p, defaults.vibrate)
 		json.put(BEEP, p, defaults.beep)
@@ -448,6 +470,7 @@ class Preferences {
 		json.put(SHOW_RECREATION, p, defaults.showRecreation)
 		json.put(CLOSE_AUTOMATICALLY, p, defaults.closeAutomatically)
 		json.put(DEFAULT_SEARCH_URL, p, defaults.defaultSearchUrl)
+		json.put(PRODUCT_LOOKUP_URL, p, defaults.productLookupUrl)
 		json.put(OPEN_WITH_URL, p, defaults.openWithUrl)
 		json.put(SEND_SCAN_ACTIVE, p, defaults.sendScanActive)
 		json.put(SEND_SCAN_URL, p, defaults.sendScanUrl)
@@ -469,7 +492,31 @@ class Preferences {
 		return json.toString()
 	}
 
-	fun importProfile(context: Context, text: String): String? {
+	internal data class ProfileImport(val name: String, val settings: JSONObject) {
+		val forwardingUrl: String? = settings.optString(SEND_SCAN_URL)
+			.takeIf { settings.optBoolean(SEND_SCAN_ACTIVE) && isHttpCallback(it) }
+			?.let { url ->
+				// Appending scan content must never extend the URL authority.
+				val uri = java.net.URI(url)
+				if (uri.rawPath.isEmpty() && uri.rawQuery == null) "$url/" else url
+			}
+		val bluetoothHost: String? = settings.optString(SEND_SCAN_BLUETOOTH_HOST)
+			.takeIf {
+				settings.optBoolean(SEND_SCAN_BLUETOOTH) &&
+						BluetoothAdapter.checkBluetoothAddress(it)
+			}
+		val openWithUrl: String = settings.optString(OPEN_WITH_URL, "")
+		val defaultSearchUrl: String = migrateOpenFactsUrl(
+			settings.optString(DEFAULT_SEARCH_URL, "")
+		)
+		val opensImmediately: Boolean = settings.optBoolean(OPEN_IMMEDIATELY)
+		val usesKdeConnect: Boolean = settings.optBoolean(SEND_SCAN_KDE_CONNECT)
+		val sendsCameraImages: Boolean = forwardingUrl != null &&
+				isImageSendType(settings.optString(SEND_SCAN_TYPE))
+		val actions = fromJsonArray(settings.optString(AUTOMATED_ACTIONS))
+	}
+
+	internal fun parseProfileImport(text: String): ProfileImport? {
 		val json = try {
 			JSONObject(text)
 		} catch (_: Exception) {
@@ -497,26 +544,33 @@ class Preferences {
 		} else {
 			sanitized
 		}
-		if (!addProfile(name)) {
-			return null
-		}
+		return ProfileImport(name, json)
+	}
 
+	internal fun importProfile(
+		context: Context,
+		profile: ProfileImport,
+		allowUrlForwarding: Boolean = false,
+		allowBluetoothForwarding: Boolean = false,
+	): Boolean {
+		val (name, json) = profile
+		if (!isAvailableProfileName(name)) {
+			return false
+		}
 		val target = context.getSharedPreferences(
 			name,
 			Context.MODE_PRIVATE
 		)
 		try {
 			target.edit {
+				clear()
 				val formatsArray = json.optJSONArray(BARCODE_FORMATS)
 				if (formatsArray != null) {
 					val formats = mutableSetOf<String>()
 					for (i in 0 until formatsArray.length()) {
-						val format = formatsArray.getString(i)
-							.migrateBarcodeFormatName()
-						try {
-							formats.add(BarcodeFormat.valueOf(format).name)
-						} catch (_: IllegalArgumentException) {
-							// Ignore unknown formats.
+						// Ignore unknown formats.
+						formatsArray.getString(i).toBarcodeFormatOrNull()?.let {
+							formats.add(it.name)
 						}
 					}
 					if (formats.isNotEmpty()) {
@@ -530,7 +584,12 @@ class Preferences {
 				putBoolean(TRY_HARDER, json)
 				putBoolean(BULK_MODE, json)
 				putString(DEFAULT_CAMERA, json)
-				putString(BULK_MODE_DELAY, json)
+				if (json.has(BULK_MODE_DELAY)) {
+					putString(
+						BULK_MODE_DELAY,
+						parseBulkModeDelay(json.optString(BULK_MODE_DELAY)).toString()
+					)
+				}
 				putBoolean(SHOW_TOAST_IN_BULK_MODE, json)
 				putBoolean(VIBRATE, json)
 				putBoolean(BEEP, json)
@@ -541,22 +600,35 @@ class Preferences {
 				putString(IGNORE_DUPLICATES_NAME, json)
 				putString(IGNORE_CODES, json)
 				putBoolean(COPY_IMMEDIATELY, json)
-				putBoolean(OPEN_IMMEDIATELY, json)
+				putBoolean(OPEN_IMMEDIATELY, false)
 				putBoolean(STRIP_TRACKING_PARAMS, json)
 				putBoolean(SHOW_META_DATA, json)
 				putBoolean(SHOW_HEX_DUMP, json)
 				putString(SHOW_CHECKSUM, json)
 				putBoolean(SHOW_RECREATION, json)
 				putBoolean(CLOSE_AUTOMATICALLY, json)
-				putString(DEFAULT_SEARCH_URL, json)
-				putString(OPEN_WITH_URL, json)
-				putBoolean(SEND_SCAN_ACTIVE, json)
-				putString(SEND_SCAN_URL, json)
-				putString(SEND_SCAN_TYPE, json)
-				putString(SEND_SCAN_DEVICE_ID, json)
-				putBoolean(SEND_SCAN_BLUETOOTH, json)
-				putString(SEND_SCAN_BLUETOOTH_HOST, json)
-				putBoolean(SEND_SCAN_KDE_CONNECT, json)
+				putString(DEFAULT_SEARCH_URL, profile.defaultSearchUrl)
+				// Only accept the predefined product databases.
+				migrateOpenFactsUrl(
+					json.optString(PRODUCT_LOOKUP_URL)
+				).takeIf {
+					it in context.resources.getStringArray(
+						R.array.product_lookup_values
+					)
+				}?.let {
+					putString(PRODUCT_LOOKUP_URL, it)
+				}
+				putString(OPEN_WITH_URL, profile.openWithUrl)
+				profile.forwardingUrl?.takeIf { allowUrlForwarding }?.let {
+					putBoolean(SEND_SCAN_ACTIVE, true)
+					putString(SEND_SCAN_URL, it)
+					putString(SEND_SCAN_TYPE, json)
+					putString(SEND_SCAN_DEVICE_ID, json)
+				}
+				profile.bluetoothHost?.takeIf { allowBluetoothForwarding }?.let {
+					putBoolean(SEND_SCAN_BLUETOOTH, true)
+					putString(SEND_SCAN_BLUETOOTH_HOST, it)
+				}
 				putString(CUSTOM_LOCALE, json)
 				putInt(INDEX_OF_LAST_SELECTED_FORMAT, json)
 				putInt(INDEX_OF_LAST_SELECTED_EC_LEVEL, json)
@@ -565,20 +637,25 @@ class Preferences {
 				putBoolean(ADD_QUIET_ZONE, json)
 				putBoolean(BRIGHTEN_SCREEN, json)
 				putFloat(PREVIEW_SCALE, json)
-				putString(AUTOMATED_ACTIONS, json)
+				putString(
+					AUTOMATED_ACTIONS,
+					toJsonArray(profile.actions.map { it.copy(enabled = false) })
+				)
 			}
 		} catch (_: Exception) {
-			removeProfile(name)
-			target.edit {
-				clear()
-			}
-			return null
+			return false
 		}
 
-		return name
+		registerProfile(name)
+		return true
 	}
 
+	// Settings missing from a profile keep the values of the profile
+	// that was loaded before, and the setters store them. This is on
+	// purpose: a new profile starts as a copy of the current one. Only
+	// settings that open, forward or keep content use defaults instead.
 	fun update() {
+		val defaults = Preferences()
 		preferences.getStringSet(BARCODE_FORMATS, barcodeFormats)?.let {
 			barcodeFormats = addFormatsOnUpdate(
 				migrateCode39ToCode39Std(
@@ -616,10 +693,7 @@ class Preferences {
 		preferences.getString(DEFAULT_CAMERA, defaultCamera)?.also {
 			defaultCamera = it
 		}
-		bulkModeDelay = preferences.getString(
-			BULK_MODE_DELAY,
-			bulkModeDelay
-		) ?: bulkModeDelay
+		bulkModeDelay = parseBulkModeDelay(preferences.getString(BULK_MODE_DELAY, null))
 		showToastInBulkMode = preferences.getBoolean(
 			SHOW_TOAST_IN_BULK_MODE,
 			showToastInBulkMode
@@ -635,7 +709,7 @@ class Preferences {
 		preferences.getString(BEEP_TONE_URI, beepToneUri)?.also {
 			beepToneUri = it
 		}
-		useHistory = preferences.getBoolean(USE_HISTORY, useHistory)
+		useHistory = preferences.getBoolean(USE_HISTORY, defaults.useHistory)
 		preferences.getString(
 			GROUP_SORT_ORDER,
 			groupSortOrder
@@ -682,7 +756,7 @@ class Preferences {
 		)
 		openImmediately = preferences.getBoolean(
 			OPEN_IMMEDIATELY,
-			openImmediately
+			defaults.openImmediately
 		)
 		stripTrackingParams = preferences.getBoolean(
 			STRIP_TRACKING_PARAMS,
@@ -698,38 +772,41 @@ class Preferences {
 			CLOSE_AUTOMATICALLY,
 			closeAutomatically
 		)
-		preferences.getString(DEFAULT_SEARCH_URL, defaultSearchUrl)?.also {
-			defaultSearchUrl = it
+		preferences.getString(DEFAULT_SEARCH_URL, defaults.defaultSearchUrl)?.also {
+			defaultSearchUrl = migrateOpenFactsUrl(it)
 		}
-		preferences.getString(OPEN_WITH_URL, openWithUrl)?.also {
+		preferences.getString(PRODUCT_LOOKUP_URL, defaults.productLookupUrl)?.also {
+			productLookupUrl = migrateOpenFactsUrl(it)
+		}
+		preferences.getString(OPEN_WITH_URL, defaults.openWithUrl)?.also {
 			openWithUrl = it
 		}
 		sendScanActive = preferences.getBoolean(
 			SEND_SCAN_ACTIVE,
-			sendScanActive
+			defaults.sendScanActive
 		)
-		preferences.getString(SEND_SCAN_URL, sendScanUrl)?.also {
+		preferences.getString(SEND_SCAN_URL, defaults.sendScanUrl)?.also {
 			sendScanUrl = it
 		}
-		preferences.getString(SEND_SCAN_TYPE, sendScanType)?.also {
+		preferences.getString(SEND_SCAN_TYPE, defaults.sendScanType)?.also {
 			sendScanType = it
 		}
-		preferences.getString(SEND_SCAN_DEVICE_ID, sendScanDeviceId)?.also {
+		preferences.getString(SEND_SCAN_DEVICE_ID, defaults.sendScanDeviceId)?.also {
 			sendScanDeviceId = it
 		}
 		sendScanBluetooth = preferences.getBoolean(
 			SEND_SCAN_BLUETOOTH,
-			sendScanBluetooth
+			defaults.sendScanBluetooth
 		)
 		preferences.getString(
 			SEND_SCAN_BLUETOOTH_HOST,
-			sendScanBluetoothHost
+			defaults.sendScanBluetoothHost
 		)?.also {
 			sendScanBluetoothHost = it
 		}
 		sendScanKdeConnect = preferences.getBoolean(
 			SEND_SCAN_KDE_CONNECT,
-			sendScanKdeConnect
+			defaults.sendScanKdeConnect
 		)
 		preferences.getString(CUSTOM_LOCALE, customLocale)?.also {
 			customLocale = it
@@ -846,6 +923,7 @@ class Preferences {
 		"ignore_consecutive_duplicates" -> IgnoreDuplicates.Consecutive
 		"ignore_any_duplicates" -> IgnoreDuplicates.Any
 		"ignore_any_duplicates_default_group" -> IgnoreDuplicates.AnyInDefaultGroup
+		"count_duplicates" -> IgnoreDuplicates.Count
 		else -> IgnoreDuplicates.Never
 	}
 
@@ -918,7 +996,7 @@ class Preferences {
 		putBoolean(TRY_HARDER, defaults.tryHarder)
 		putBoolean(BULK_MODE, defaults.bulkMode)
 		putString(DEFAULT_CAMERA, defaults.defaultCamera)
-		putString(BULK_MODE_DELAY, defaults.bulkModeDelay)
+		putString(BULK_MODE_DELAY, defaults.bulkModeDelay.toString())
 		putBoolean(SHOW_TOAST_IN_BULK_MODE, defaults.showToastInBulkMode)
 		putBoolean(VIBRATE, defaults.vibrate)
 		putBoolean(BEEP, defaults.beep)
@@ -937,6 +1015,7 @@ class Preferences {
 		putBoolean(SHOW_RECREATION, defaults.showRecreation)
 		putBoolean(CLOSE_AUTOMATICALLY, defaults.closeAutomatically)
 		putString(DEFAULT_SEARCH_URL, defaults.defaultSearchUrl)
+		putString(PRODUCT_LOOKUP_URL, defaults.productLookupUrl)
 		putString(OPEN_WITH_URL, defaults.openWithUrl)
 		putBoolean(SEND_SCAN_ACTIVE, defaults.sendScanActive)
 		putString(SEND_SCAN_URL, defaults.sendScanUrl)
@@ -984,6 +1063,9 @@ class Preferences {
 			emptyMap()
 		}
 
+	private fun parseBulkModeDelay(value: String?): Int =
+		value?.toIntOrNull()?.takeIf { it >= 0 } ?: DEFAULT_BULK_MODE_DELAY
+
 	private fun apply(label: String, value: Boolean) {
 		preferences.edit {
 			putBoolean(label, value)
@@ -1023,7 +1105,12 @@ class Preferences {
 
 	companion object {
 		enum class IgnoreDuplicates {
-			Consecutive, Any, AnyInDefaultGroup, Never
+			Consecutive, Any, AnyInDefaultGroup, Count, Never;
+
+			// Counting needs to see the same code again.
+			val skipsRepeatedScans: Boolean
+				get() = this == Consecutive || this == Any ||
+						this == AnyInDefaultGroup
 		}
 
 		private const val PROFILE_EXPORT_TYPE = "binaryeye_profile"
@@ -1041,6 +1128,7 @@ class Preferences {
 		private const val BULK_MODE = "bulk_mode"
 		private const val DEFAULT_CAMERA = "default_camera"
 		private const val BULK_MODE_DELAY = "bulk_mode_delay"
+		private const val DEFAULT_BULK_MODE_DELAY = 500
 		private const val SHOW_TOAST_IN_BULK_MODE = "show_toast_in_bulk_mode"
 		private const val VIBRATE = "vibrate"
 		private const val BEEP = "beep"
@@ -1067,6 +1155,7 @@ class Preferences {
 		private const val SHOW_RECREATION = "show_recreation"
 		private const val CLOSE_AUTOMATICALLY = "close_automatically"
 		private const val DEFAULT_SEARCH_URL = "default_search_url"
+		private const val PRODUCT_LOOKUP_URL = "product_lookup_url"
 		private const val OPEN_WITH_URL = "open_with_url"
 		private const val SEND_SCAN_ACTIVE = "send_scan_active"
 		private const val SEND_SCAN_URL = "send_scan_url"
@@ -1132,3 +1221,21 @@ private fun SharedPreferences.Editor.putFloat(key: String, json: JSONObject) {
 		putFloat(key, json.getDouble(key).toFloat())
 	}
 }
+
+// The Open Facts sites redirect to each other, so there's just one
+// entry for all of them now.
+private fun migrateOpenFactsUrl(url: String): String {
+	for (site in listOf(
+		"openbeautyfacts",
+		"openpetfoodfacts",
+		"openproductsfacts"
+	)) {
+		val host = openFactsHost(site)
+		if (url.startsWith(host)) {
+			return openFactsHost("openfoodfacts") + url.substring(host.length)
+		}
+	}
+	return url
+}
+
+private fun openFactsHost(site: String) = "https://world.$site.org/"

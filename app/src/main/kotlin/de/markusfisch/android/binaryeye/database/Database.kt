@@ -5,16 +5,20 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import de.markusfisch.android.binaryeye.app.prefs
 import de.markusfisch.android.binaryeye.content.DiCode
 import de.markusfisch.android.binaryeye.content.ParsedContentType
 import de.markusfisch.android.binaryeye.content.parseData
-import de.markusfisch.android.binaryeye.content.parsedContentTypeFromName
+import de.markusfisch.android.binaryeye.io.ExportPaths
 import de.markusfisch.android.binaryeye.preference.Preferences
-import de.markusfisch.android.binaryeye.zxingcpp.migrateBarcodeFormatName
 import de.markusfisch.android.binaryeye.zxingcpp.oldToNewFormatNames
 import de.markusfisch.android.zxingcpp.ZxingCpp.BarcodeFormat
+import java.io.File
+import java.io.IOException
+import java.util.BitSet
 
 class Database {
 	private lateinit var db: SQLiteDatabase
@@ -24,6 +28,37 @@ class Database {
 		this.context = context.applicationContext
 		db = OpenHelper(context).writableDatabase
 		fillMissingContentTypes()
+	}
+
+	/**
+	 * Writes a SQLite snapshot that contains only the scans matching the
+	 * current search and group filter into every configured export path.
+	 * Returns null when no snapshot could be created.
+	 */
+	fun exportDatabase(
+		fileName: String,
+		query: String?,
+		groupId: Long? = null
+	): ExportPaths.Report? = try {
+		val snapshot = File.createTempFile("history-export-", ".db", context.cacheDir)
+		try {
+			copyDatabaseSnapshot(
+				db.path, snapshot,
+				getWhereClause(query, groupId),
+				getWhereArguments(query, groupId).orEmpty()
+			)
+			ExportPaths.write(
+				context, fileName, "application/vnd.sqlite3", snapshot.readBytes()
+			)
+		} finally {
+			SQLiteDatabase.deleteDatabase(snapshot)
+		}
+	} catch (_: IOException) {
+		null
+	} catch (_: SQLiteException) {
+		null
+	} catch (_: SecurityException) {
+		null
 	}
 
 	fun getScans(
@@ -36,6 +71,7 @@ class Database {
 		"""SELECT
 			$SCANS_ID,
 			$SCANS_PINNED,
+			$SCANS_QUANTITY,
 			$SCANS_DATETIME,
 			$SCANS_NAME,
 			$SCANS_TEXT,
@@ -68,6 +104,7 @@ class Database {
 		"""SELECT
 			$SCANS_ID,
 			$SCANS_PINNED,
+			$SCANS_QUANTITY,
 			$SCANS_DATETIME,
 			$SCANS_NAME,
 			$SCANS_TEXT,
@@ -155,6 +192,7 @@ class Database {
 		"""SELECT
 			$SCANS_ID,
 			$SCANS_PINNED,
+			$SCANS_QUANTITY,
 			$SCANS_DATETIME,
 			$SCANS_NAME,
 			$SCANS_TEXT,
@@ -290,6 +328,7 @@ class Database {
 		"""SELECT
 			$SCANS_ID,
 			$SCANS_PINNED,
+			$SCANS_QUANTITY,
 			$SCANS_DATETIME,
 			$SCANS_NAME,
 			$SCANS_TEXT,
@@ -313,37 +352,7 @@ class Database {
 			WHERE $SCANS_ID = ?
 		""".trimMargin(), arrayOf("$id")
 	).use {
-		if (it.moveToFirst()) {
-			Scan(
-				it.getString(SCANS_TEXT),
-				it.getBlob(SCANS_RAW),
-				BarcodeFormat.valueOf(
-					it.getString(SCANS_FORMAT).migrateBarcodeFormatName()
-				),
-				it.getString(SCANS_ERROR_CORRECTION_LEVEL),
-				it.getString(SCANS_VERSION),
-				it.getInt(SCANS_DATA_MASK),
-				it.getBitMatrix(
-					SCANS_SYMBOL_WIDTH,
-					SCANS_SYMBOL_HEIGHT,
-					SCANS_SYMBOL_DATA
-				),
-				it.getInt(SCANS_SEQUENCE_SIZE),
-				it.getInt(SCANS_SEQUENCE_INDEX),
-				it.getString(SCANS_SEQUENCE_ID),
-				it.getString(SCANS_GTIN_COUNTRY),
-				it.getString(SCANS_GTIN_ADD_ON),
-				it.getString(SCANS_GTIN_PRICE),
-				it.getString(SCANS_GTIN_ISSUE_NUMBER),
-				it.getString(SCANS_DATETIME),
-				it.getLong(SCANS_ID),
-				it.getString(SCANS_NAME),
-				it.getInt(SCANS_PINNED) != 0,
-				parsedContentTypeFromName(it.getString(SCANS_CONTENT_TYPE))
-			)
-		} else {
-			null
-		}
+		if (it.moveToFirst()) it.toScan() else null
 	}
 
 	fun insertScan(scan: Scan): Long {
@@ -360,8 +369,19 @@ class Database {
 			}
 
 			Preferences.Companion.IgnoreDuplicates.Any -> {
-				val id = getIdOfScanByContent(scan.text, scan.format)
+				val id = getIdOfScanByContent(scan.text, scan.raw, scan.format)
 				if (id > 0L) {
+					return id
+				}
+			}
+
+			Preferences.Companion.IgnoreDuplicates.Count -> {
+				val id = getIdOfScanByContent(scan.text, scan.raw, scan.format)
+				if (id > 0L) {
+					db.execSQL(
+						"UPDATE $SCANS SET $SCANS_QUANTITY = $SCANS_QUANTITY + 1 WHERE $SCANS_ID = ?",
+						arrayOf(id)
+					)
 					return id
 				}
 			}
@@ -381,39 +401,110 @@ class Database {
 
 			else -> Unit
 		}
-		return db.insert(
-			SCANS,
-			null,
-			ContentValues().apply {
-				put(SCANS_DATETIME, scan.dateTime)
-				put(SCANS_TEXT, scan.text)
-				if (scan.raw != null) {
-					put(SCANS_RAW, scan.raw)
-				}
-				put(SCANS_FORMAT, scan.format.name)
-				scan.errorCorrectionLevel?.let {
-					put(SCANS_ERROR_CORRECTION_LEVEL, it)
-				}
-				put(SCANS_VERSION, scan.version)
-				put(SCANS_DATA_MASK, scan.dataMask)
-				if (scan.symbol != null) {
-					put(SCANS_SYMBOL_WIDTH, scan.symbol.width)
-					put(SCANS_SYMBOL_HEIGHT, scan.symbol.height)
-					put(SCANS_SYMBOL_DATA, scan.symbol.data)
-				}
-				put(SCANS_SEQUENCE_SIZE, scan.sequenceSize)
-				put(SCANS_SEQUENCE_INDEX, scan.sequenceIndex)
-				put(SCANS_SEQUENCE_ID, scan.sequenceId)
-				scan.country?.let { put(SCANS_GTIN_COUNTRY, it) }
-				scan.addOn?.let { put(SCANS_GTIN_ADD_ON, it) }
-				scan.price?.let { put(SCANS_GTIN_PRICE, it) }
-				scan.issueNumber?.let { put(SCANS_GTIN_ISSUE_NUMBER, it) }
-				put(SCANS_PINNED, if (scan.pinned) 1 else 0)
-				put(
-					SCANS_CONTENT_TYPE,
-					getContentType(scan.text, scan.raw, scan.format.name).name
-				)
+		return db.insert(SCANS, null, scan.toContentValues())
+	}
+
+	// Inserts all or nothing and skips scans that are already there.
+	fun importScans(scans: Iterable<Scan>): Int = db.transaction {
+		scans.count {
+			!hasScan(it) && insertOrThrow(SCANS, null, it.toContentValues()) > 0
+		}
+	}
+
+	// Input is ordered by timestamp, so only one timestamp's keys are needed.
+	internal fun previewImport(scans: Sequence<Scan?>): HistoryImport.Preview {
+		val rows = BitSet()
+		val seen = HashSet<ImportKey>()
+		var dateTime: String? = null
+		var skipped = 0
+		scans.forEachIndexed { index, scan ->
+			if (scan != null && dateTime != scan.dateTime) {
+				dateTime = scan.dateTime
+				seen.clear()
 			}
+			if (scan != null && seen.add(scan.importKey()) && !hasScan(scan)) {
+				rows.set(index)
+			} else {
+				skipped++
+			}
+		}
+		return HistoryImport.Preview(rows, skipped)
+	}
+
+	private data class ImportKey(
+		val scan: Scan,
+		val symbolWidth: Int?,
+		val symbolHeight: Int?,
+		val symbolData: String?
+	)
+
+	// Only compare what was scanned, not what users changed later, so
+	// importing an older backup doesn't duplicate renamed, pinned or
+	// counted scans.
+	private fun Scan.importKey() = ImportKey(
+		copy(
+			id = 0L,
+			contentType = ParsedContentType.UNKNOWN,
+			symbol = null,
+			label = null,
+			pinned = false,
+			quantity = 1
+		),
+		symbol?.width,
+		symbol?.height,
+		symbol?.data?.toHexString()
+	)
+
+	private fun hasScan(scan: Scan): Boolean {
+		val key = scan.importKey()
+		return db.rawQuery(
+			"""SELECT *
+				FROM $SCANS
+				WHERE $SCANS_DATETIME = ?
+					AND $SCANS_FORMAT = ?
+					AND $SCANS_TEXT = ?
+			""".trimMargin(),
+			arrayOf(scan.dateTime, scan.format.name, scan.text)
+		).use { cursor ->
+			while (cursor.moveToNext()) {
+				if (cursor.toScan()?.importKey() == key) {
+					return@use true
+				}
+			}
+			false
+		}
+	}
+
+	private fun Scan.toContentValues() = ContentValues().apply {
+		put(SCANS_DATETIME, dateTime)
+		put(SCANS_TEXT, text)
+		if (raw != null) {
+			put(SCANS_RAW, raw)
+		}
+		put(SCANS_FORMAT, format.name)
+		errorCorrectionLevel?.let {
+			put(SCANS_ERROR_CORRECTION_LEVEL, it)
+		}
+		put(SCANS_VERSION, version)
+		put(SCANS_DATA_MASK, dataMask)
+		if (symbol != null) {
+			put(SCANS_SYMBOL_WIDTH, symbol.width)
+			put(SCANS_SYMBOL_HEIGHT, symbol.height)
+			put(SCANS_SYMBOL_DATA, symbol.data)
+		}
+		put(SCANS_SEQUENCE_SIZE, sequenceSize)
+		put(SCANS_SEQUENCE_INDEX, sequenceIndex)
+		put(SCANS_SEQUENCE_ID, sequenceId)
+		country?.let { put(SCANS_GTIN_COUNTRY, it) }
+		addOn?.let { put(SCANS_GTIN_ADD_ON, it) }
+		price?.let { put(SCANS_GTIN_PRICE, it) }
+		issueNumber?.let { put(SCANS_GTIN_ISSUE_NUMBER, it) }
+		label?.let { put(SCANS_NAME, it) }
+		put(SCANS_PINNED, if (pinned) 1 else 0)
+		put(SCANS_QUANTITY, quantity)
+		put(
+			SCANS_CONTENT_TYPE,
+			getContentType(text, raw, format.name).name
 		)
 	}
 
@@ -432,12 +523,14 @@ class Database {
 				LIMIT 1
 			""".trimMargin(), null
 	).use {
-		if (it.count > 0 &&
-			it.moveToFirst() &&
-			it.getString(SCANS_TEXT) == content &&
-			(raw == null || it.getBlob(SCANS_RAW)
-				?.contentEquals(raw) == true) &&
-			it.getString(SCANS_FORMAT) == format.name
+		// Compare like getIdOfScanByContent(), which ignores the raw
+		// bytes of text.
+		if (it.moveToFirst() &&
+			ScanContent(
+				it.getString(SCANS_TEXT),
+				it.getString(SCANS_FORMAT),
+				it.getBlob(SCANS_RAW)
+			).matches(content, format.name, raw)
 		) {
 			it.getLong(SCANS_ID)
 		} else {
@@ -447,20 +540,33 @@ class Database {
 
 	private fun getIdOfScanByContent(
 		content: String,
+		raw: ByteArray?,
 		format: BarcodeFormat
-	): Long = db.rawQuery(
-		"""SELECT
+	): Long {
+		val arguments = mutableListOf(content, format.name)
+		val rawCondition = when {
+			content.isNotEmpty() -> ""
+			raw == null -> "AND $SCANS_RAW IS NULL"
+			else -> {
+				arguments.add(raw.toHexString().uppercase())
+				"AND $SCANS_RAW IS NOT NULL AND hex($SCANS_RAW) = ?"
+			}
+		}
+		return db.rawQuery(
+			"""SELECT
 				$SCANS_ID
 				FROM $SCANS
 				WHERE $SCANS_TEXT = ?
 					AND $SCANS_FORMAT = ?
+					$rawCondition
 				LIMIT 1
-			""".trimMargin(), arrayOf(content, format.name)
-	).use {
-		if (it.moveToFirst()) {
-			it.getLong(SCANS_ID)
-		} else {
-			0L
+			""".trimMargin(), arguments.toTypedArray()
+		).use {
+			if (it.moveToFirst()) {
+				it.getLong(SCANS_ID)
+			} else {
+				0L
+			}
 		}
 	}
 
@@ -483,6 +589,14 @@ class Database {
 		} else {
 			0L
 		}
+	}
+
+	fun getQuantity(id: Long): Int = db.rawQuery(
+		"SELECT $SCANS_QUANTITY FROM $SCANS WHERE $SCANS_ID = ?",
+		arrayOf("$id")
+	).use {
+		if (it.moveToFirst()) it.getInt(0) else 0
+	}
 	}
 
 	fun removeScan(id: Long) {
@@ -636,14 +750,15 @@ class Database {
 	) = parseData(
 		context,
 		text,
-		raw ?: text.toByteArray(),
+		contentBytes(text, raw),
 		format
 	).type
 
 	private class OpenHelper(context: Context) :
-		SQLiteOpenHelper(context, FILE_NAME, null, 13) {
+		SQLiteOpenHelper(context, FILE_NAME, null, 14) {
 		override fun onCreate(db: SQLiteDatabase) {
 			db.createScans()
+			db.createScanDateIndex()
 		}
 
 		override fun onUpgrade(
@@ -684,8 +799,19 @@ class Database {
 			if (oldVersion < 12) {
 				db.addGroupColumn()
 			}
+			if (oldVersion < 12) {
+				db.createScanDateIndex()
+			}
 			if (oldVersion < 13) {
 				db.addGroupSortColumns()
+			}
+			if (oldVersion < 13) {
+				db.addQuantityColumn()
+			}
+			// 13 was used by both lines of development for different
+			// columns, so any database below 14 is checked for both.
+			if (oldVersion < 14) {
+				db.ensureMergedColumns()
 			}
 		}
 	}
@@ -722,6 +848,7 @@ class Database {
 		const val SCANS_GTIN_ISSUE_NUMBER = "gtin_issue_number"
 		const val SCANS_PINNED = "pinned"
 		const val SCANS_CONTENT_TYPE = "content_type"
+		const val SCANS_QUANTITY = "quantity"
 		const val SCANS_GROUP_ID = "group_id"
 		const val GROUPS = "groups"
 		const val GROUPS_ID = "_id"
@@ -755,6 +882,7 @@ class Database {
 					$SCANS_GTIN_ISSUE_NUMBER TEXT,
 					$SCANS_PINNED INTEGER NOT NULL DEFAULT 0,
 					$SCANS_CONTENT_TYPE TEXT NOT NULL DEFAULT '${ParsedContentType.UNKNOWN.name}',
+					$SCANS_QUANTITY INTEGER NOT NULL DEFAULT 1,
 					$SCANS_GROUP_ID INTEGER
 				)""".trimMargin()
 			)
@@ -763,6 +891,10 @@ class Database {
 
 		private fun SQLiteDatabase.addRawColumn() {
 			execSQL("ALTER TABLE $SCANS ADD COLUMN $SCANS_RAW BLOB".trimMargin())
+		}
+
+		private fun SQLiteDatabase.createScanDateIndex() {
+			execSQL("CREATE INDEX IF NOT EXISTS scans_datetime ON $SCANS ($SCANS_DATETIME)")
 		}
 
 		private fun SQLiteDatabase.addMetaDataColumns() {
@@ -874,5 +1006,63 @@ class Database {
 				)
 			}
 		}
+
+		private fun SQLiteDatabase.addQuantityColumn() {
+			execSQL(
+				"ALTER TABLE $SCANS ADD COLUMN $SCANS_QUANTITY INTEGER NOT NULL DEFAULT 1"
+			)
+		}
+
+		// Both development lines used database version 13 for different
+		// columns: this fork added the groups and their sort columns, the
+		// upstream added the quantity column and the date index. This runs
+		// for every database below 14 and adds whatever is still missing,
+		// so neither line loses a column when upgrading.
+		private fun SQLiteDatabase.ensureMergedColumns() {
+			if (GROUPS !in tableNames()) {
+				createGroups()
+			}
+			val groupColumns = tableColumns(GROUPS)
+			if (GROUPS_CREATED !in groupColumns) {
+				execSQL(
+					"ALTER TABLE $GROUPS ADD COLUMN $GROUPS_CREATED INTEGER NOT NULL DEFAULT 0"
+				)
+			}
+			if (GROUPS_PINNED !in groupColumns) {
+				execSQL(
+					"ALTER TABLE $GROUPS ADD COLUMN $GROUPS_PINNED INTEGER NOT NULL DEFAULT 0"
+				)
+			}
+			val scanColumns = tableColumns(SCANS)
+			if (SCANS_GROUP_ID !in scanColumns) {
+				execSQL("ALTER TABLE $SCANS ADD COLUMN $SCANS_GROUP_ID INTEGER")
+			}
+			if (SCANS_QUANTITY !in scanColumns) {
+				execSQL(
+					"ALTER TABLE $SCANS ADD COLUMN $SCANS_QUANTITY INTEGER NOT NULL DEFAULT 1"
+				)
+			}
+			execSQL("CREATE INDEX IF NOT EXISTS scans_datetime ON $SCANS ($SCANS_DATETIME)")
+		}
+
+		private fun SQLiteDatabase.tableNames(): Set<String> =
+			rawQuery(
+				"SELECT name FROM sqlite_master WHERE type = 'table'", null
+			).use { c ->
+				buildSet {
+					while (c.moveToNext()) {
+						add(c.getString(0))
+					}
+				}
+			}
+
+		private fun SQLiteDatabase.tableColumns(table: String): Set<String> =
+			rawQuery("PRAGMA table_info($table)", null).use { c ->
+				buildSet {
+					while (c.moveToNext()) {
+						add(c.getString(c.getColumnIndex("name")))
+					}
+				}
+			}
 	}
 }

@@ -17,10 +17,6 @@
 		<item quantity="other">%d skenējumi</item>
 	</plurals>
 	<string name="preferences">Iestatījumi</string>
-	<string name="scan_category">Skenēt</string>
-	<string name="content_category">Saturs</string>
-	<string name="locale_category">Valoda</string>
-	<string name="profile_category">Profils</string>
 	<string name="profile">Profils</string>
 	<string name="profile_enter_name_hint">Nosaukums</string>
 	<string name="shortcut_history">Vēsture</string>
@@ -75,6 +71,7 @@
 	<string name="colors_white_on_transparent">Balts uz caurspīdīga fona</string>
 	<string name="qr_version_and_modules" tools:ignore="PluralsCandidate">%1$s (%2$d moduļi)</string>
 	<string name="share_file">Kopīgot kā datni</string>
+	<string name="history_text_too_large_to_share">Šis vēstures eksports ir pārāk liels, lai to kopīgotu kā tekstu. Vai kopīgot kā failu?</string>
 	<string name="copy_to_clipboard">Kopēt uz starpliktuvi</string>
 	<string name="copy_as_deeplink">Kopēt kā padziļināto saiti</string>
 	<string name="copied_to_clipboard">Kopēts starpliktuvē</string>
@@ -109,6 +106,13 @@
 		<item quantity="one">%d rakstzīme</item>
 		<item quantity="other">%d rakstzīmes</item>
 	</plurals>
+	<plurals name="byte_count">
+		<item quantity="zero">%d baitu</item>
+		<item quantity="one">%d baits</item>
+		<item quantity="other">%d baiti</item>
+	</plurals>
+	<string name="character_and_byte_count">%1$s, %2$s</string>
+	<string name="content_size_modified">%1$s (mainīts)</string>
 	<string name="error_correction_level_l" formatted="false">Zems (~7&#37; labojums)</string>
 	<string name="error_correction_level_m" formatted="false">Vidējs (~15&#37; labojums)</string>
 	<string name="error_correction_level_q" formatted="false">Kvartile (~25&#37; labojums)</string>
@@ -118,6 +122,8 @@
 	<string name="sequence_size">Secības lielums</string>
 	<string name="sequence_index">Secības indekss</string>
 	<string name="sequence_id">Secības ID</string>
+	<string name="read_sequence">Nolasa secību, %1$d no %2$d</string>
+	<string name="cancel_sequence">Atcelt secību</string>
 	<string name="tracking_number">Izsekošanas numurs</string>
 	<string name="gtin_issue_number">Izdevuma numurs</string>
 	<string name="gtin_country">Iespējamā ražošanas valsts</string>
@@ -160,7 +166,14 @@
 	<string name="profile_invalid_name">Nederīgs profila nosaukums</string>
 	<string name="profile_empty">Vēl nav profilu</string>
 	<string name="profile_share_qr">Kopīgot profilu kā QR kodu</string>
-	<string name="profile_import_set_default">Profils \"%s\" importēts. Vai iestatīt to kā aktīvo profilu?</string>
+	<string name="profile_import_set_default">Vai importēt un aktivizēt šo profilu?</string>
+	<string name="profile_import_forward_url">Vai turpmākos skenēšanas rezultātus sūtīt uz šo URL?\n\n%1$s</string>
+	<string name="profile_import_bluetooth">Vai turpmākos skenēšanas rezultātus sūtīt uz šo Bluetooth ierīci?\n\n%1$s</string>
+	<string name="profile_import_allow_forwarding">Atļaut pārsūtīšanu</string>
+	<string name="profile_import_skip_forwarding">Izlaist pārsūtīšanu</string>
+	<string name="profile_import_open_with">URL nezināma satura atvēršanai\n\n%1$s</string>
+	<string name="profile_import_search">Noklusējuma meklēšanas URL\n\n%1$s</string>
+	<string name="profile_import_disabled_options">Pēc importēšanas šajā profilā automātiskās darbības, automātiska atvēršana un pārsūtīšana ar KDE Connect būs atspējota.</string>
 	<string name="custom_locale">Pielāgota valoda</string>
 	<string name="follow_system_settings">Sekot sistēmas iestatījumiem</string>
 	<string name="show_crop_handle">Rādīt apgriešanas ierobežotāju</string>
@@ -225,6 +238,8 @@
 	</plurals>
 	<string name="automated_action_add">Pievienot darbību</string>
 	<string name="automated_action_edit">Rediģēt darbību</string>
+	<string name="automated_action_enabled">Iespējot darbību</string>
+	<string name="automated_action_disabled">%1$s (atspējota)</string>
 	<string name="automated_action_regex_required">Nepieciešama regulārā izteiksme</string>
 	<string name="automated_action_regex_invalid">Nederīga regulārā izteiksme</string>
 	<string name="automated_action_type">Darbības tips</string>
@@ -247,7 +262,6 @@
 	<string name="really_remove_all_networks">Vai tiešām noņemt visus tīklus?</string>
 	<string name="clear_network_suggestions_success">Tīkla ieteikumi notīrīti</string>
 	<string name="clear_network_suggestions_nothing_to_remove">Nav ko noņemt</string>
-	<string name="send_category">Pārsūtīšana</string>
 	<string name="send_scan_active">Pārsūtīt skenējumus</string>
 	<string name="send_scan_active_summary">Iespējojiet, lai pārsūtītu skenējumus uz noteiktu URL.</string>
 	<string name="send_scan_url">URL pārsūtīšanai</string>
@@ -258,6 +272,8 @@
 	<string name="send_type_post_form">POST application/x-www-form-urlencoded</string>
 	<string name="send_type_post_json">POST application/json</string>
 	<string name="send_type_external_browser">Atvērt ārējā pārlūkā</string>
+	<string name="send_type_post_multipart_image">POST multipart/form-data ar kameras attēlu</string>
+	<string name="send_type_post_multipart_small_image">POST multipart/form-data ar samazinātu kameras attēlu</string>
 	<string name="test_url">Pārbaudīt URL</string>
 	<string name="send_scan_bluetooth">Pārsūtīt skenējumus ar Bluetooth</string>
 	<string name="send_scan_bluetooth_summary">Iespējojiet, lai pārsūtītu skenējumus uz noteiktu Bluetooth resursdatoru.</string>
@@ -268,7 +284,6 @@
 	<string name="bluetooth_connect_fail">Neizdevās izveidot savienojumu ar Bluetooth ierīci.</string>
 	<string name="bluetooth_send_fail">Neizdevās nosūtīt uz Bluetooth ierīci.</string>
 	<string name="bluetooth_send_success">Nosūtīšana ar Bluetooth izdevās.</string>
-	<string name="generation_category">Ģenerēšana</string>
 	<string name="brighten_screen">Padarīt ekrānu gaišāku</string>
 	<string name="brighten_screen_summary">Iestatīt maksimālu spilgtumu, lai uzlabotu svītrkoda skenēšanu no ekrāna.</string>
 	<string name="really_remove_scan">Vai tiešām noņemt skenējumu?</string>
@@ -285,6 +300,7 @@
 	<string name="separator_line_break">Rindas pārtraukums</string>
 	<string name="separator_ruler">Atdalītājlīnija</string>
 	<string name="save_as_file_name">Saglabāt lejupielāžu mapē?</string>
+	<string name="save_in_downloads">Saglabāt lejupielādēs</string>
 	<string name="file_name">Faila nosaukums</string>
 	<string name="error_saving_file">Nevar saglabāt failu</string>
 	<string name="connect_to_wifi">Savienoties ar Wi-Fi</string>
@@ -306,10 +322,15 @@
 	<string name="search_scan">Meklēt skenējumu</string>
 	<string name="add_to_history">Pievienot vēsturei</string>
 	<string name="added_to_history">Pievienots vēsturei</string>
+	<string name="excluded_from_history">Šis kods ir izslēgts no vēstures</string>
 	<string name="export_to_file">Eksportēt failā</string>
 	<string name="export_csv_comma">CSV fails ar komatiem</string>
 	<string name="export_csv_semicolon">CSV fails ar semikoliem</string>
 	<string name="saved_in_downloads">Saglabāts lejupielādēs</string>
+	<string name="import_from_file">Importēt no faila</string>
+	<string name="import_result">Importēti: %1$d, izlaisti: %2$d</string>
+	<string name="error_importing_file">Var importēt tikai datubāzes eksportus</string>
+	<string name="import_confirm">Importējamie skenējumi: %1$d\nJau vēsturē vai nenolasāmi: %2$d</string>
 	<string name="rotate_image_cw">Pagriezt attēlu pulksteņrādītāja virzienā</string>
 	<string name="toggle_free_rotation">Pārslēgt brīvu pagriešanu</string>
 	<string name="pick_file">Izvēlieties failu</string>
@@ -447,10 +468,73 @@
 	<string name="vds_issuing_country">Izdevējvalsts</string>
 	<string name="vds_signing_date">Parakstīšanas datums</string>
 	<string name="formatted_json">Formatēts JSON</string>
-	<string name="appearance_category">Izskats</string>
 	<string name="dynamic_colors">Dinamiskas krāsas</string>
 	<string name="dynamic_colors_summary">Izmantot sistēmas krāsas lietotnes motīvam. Nepieciešams Android 12 vai jaunāks.</string>
 	<string name="automated_action_list_format">%1$s (%2$s)</string>
 	<string name="finish_scanning">Beigt skenēšanu</string>
 	<string name="send_again">Sūtīt vēlreiz</string>
+	<string name="template_text">Teksts</string>
+	<string name="template_location">Atrašanās vieta</string>
+	<string name="template_phone">Tālruņa numurs</string>
+	<string name="template_sms">SMS</string>
+	<string name="wifi_security_none">Nav</string>
+	<string name="contact_first_name">Vārds</string>
+	<string name="contact_last_name">Uzvārds</string>
+	<string name="contact_organization">Organizācija</string>
+	<string name="contact_website">Tīmekļa vietne</string>
+	<string name="contact_street">Iela</string>
+	<string name="contact_postal_code">Pasta indekss</string>
+	<string name="contact_city">Pilsēta</string>
+	<string name="contact_country">Valsts</string>
+	<string name="contact_note">Piezīme</string>
+	<string name="event_title">Nosaukums</string>
+	<string name="event_start">Sākums</string>
+	<string name="event_end">Beigas</string>
+	<string name="event_all_day">Visu dienu</string>
+	<string name="event_description">Apraksts</string>
+	<string name="geo_latitude">Platums</string>
+	<string name="geo_longitude">Garums</string>
+	<string name="sms_message">Ziņojums</string>
+	<string name="optional_field">Neobligāts</string>
+	<string name="error_required_field">Obligāts</string>
+	<string name="error_invalid_value">Nederīga vērtība</string>
+	<string name="error_end_before_start">Beigas ir pirms sākuma</string>
+	<string name="error_epc_reference_and_text">Ievadiet vai nu atsauci, vai tekstu</string>
+	<string name="url_warning_title">Pirms atvēršanas pārbaudiet šo saiti</string>
+	<string name="url_warning_international_domain">Domēnā ir starptautiskas rakstzīmes, kas var atdarināt citu domēnu: %1$s</string>
+	<string name="url_warning_user_info">Daļa pirms @ nav domēns. Īstais domēns ir: %1$s</string>
+	<string name="url_warning_backslash">Atpakaļvērstā slīpsvītra priekšlaicīgi beidz domēnu. Īstais domēns ir: %1$s</string>
+	<string name="url_warning_ip_address">Saite norāda uz IP adresi, nevis domēnu: %1$s</string>
+	<string name="url_warning_shortener">URL saīsinātājs slēpj īsto galamērķi</string>
+	<string name="url_warning_insecure">Savienojums nav šifrēts</string>
+	<string name="geo_show">Rādīt kartē</string>
+	<string name="geo_error">Neizdevās parādīt atrašanās vietu</string>
+	<string name="profile_add_to_home_screen">Pievienot sākuma ekrānam</string>
+	<string name="profile_scan_with">Skenēt ar %1$s</string>
+	<string name="profile_shortcut_disabled">Šis profils vairs nepastāv</string>
+	<string name="profile_shortcut_failed">Neizdevās pievienot sākuma ekrānam</string>
+	<string name="product_lookup">Meklēt produktus</string>
+	<string name="product_lookup_like_unknown">Kā nezināmus datus</string>
+	<string name="product_lookup_show">Meklēt produktu</string>
+	<string name="count_duplicates">Skaitīt dublikātus</string>
+	<string name="quantity">Daudzums</string>
+	<string name="edit_as_text">Rediģēt kā tekstu</string>
+	<string name="edit_as_form">Rediģēt kā veidlapu</string>
+	<string name="scan_detail">Detalizēta skenēšana</string>
+	<string name="error_loading_detail">Neizdevās ielādēt pilno izšķirtspēju</string>
+	<string name="open">Atvērt</string>
+	<string name="settings_camera">Kamera un atpazīšana</string>
+	<string name="settings_bulk">Nepārtraukta skenēšana</string>
+	<string name="settings_feedback">Atgriezeniskā saite</string>
+	<string name="settings_display">Rezultātu rādīšana</string>
+	<string name="settings_open">Rezultātu atvēršana</string>
+	<string name="settings_forwarding">Pārsūtīšana un automatizācija</string>
+	<string name="settings_general">Vispārīgi</string>
+	<string name="copy_hex">Kopēt hex</string>
+	<string name="error_incomplete_byte">Nepilnīgs baits</string>
+	<string name="section_hex_dump_editable">Hex izdruka (rediģējama)</string>
+	<string name="send_scan_image_failed">Neizdevās kodēt kameras attēlu. Skenējums netika pārsūtīts.</string>
+	<string name="profile_import_forward_images">Ar katru kameras skenējumu tiek nosūtīts arī kameras attēls.</string>
+	<string name="open_source_licenses">Atvērtā pirmkoda licences</string>
+	<string name="open_source_licenses_summary">Šajā lietotnē izmantotās bibliotēkas</string>
 </resources>

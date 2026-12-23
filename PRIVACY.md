@@ -2,6 +2,9 @@
 
 Binary Eye does not collect any personal information.
 
+Android can include your scan history in backups and device transfers
+according to your system backup settings.
+
 If you have any questions or suggestions about my Privacy Policy, do not
 hesitate to contact me.
 
@@ -31,6 +34,8 @@ Required to read a barcode from the camera image.
 ### [INTERNET][INTERNET]
 
 Required to send a scanned code to a custom URL you can specify in settings.
+If you choose a request type with a camera image, the camera frame used to
+read the code is also sent to that URL.
 
 ### [VIBRATE][VIBRATE]
 

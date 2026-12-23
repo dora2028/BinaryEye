@@ -1,5 +1,54 @@
 # Change Log
 
+## 1.77.4
+* Add EAN-Suche to look up and search products
+* Search all Open Facts databases at once
+* Show if the content of a scan was modified
+* Only offer barcode formats that can hold a form
+
+## 1.77.3
+* Fix search in history closing immediately
+* Fix calendar events shown as driver's licenses
+* Count characters and bytes of content separately
+* Describe the main button for screen readers
+
+## 1.77.2
+* Fix vibration on some devices
+* Fill in the location form from coordinates
+* Look up products in all Open Facts databases at once
+* Use the time zone of calendar events
+* Fix sharing or removing scans
+* Keep edits when the device is rotated
+* Fix copying the wrong Wi-Fi password
+* Recognize payment codes with long references
+* Update Italian translation
+
+## 1.77.1
+* Fix forwarding into external browser to open immediately again
+* Fix crash when a pattern is mistaken for a barcode
+* Show in the toolbar where a scan is returned to
+* Add a page with open source licenses
+* Update ZXingCpp and Italian translation
+
+## 1.77.0
+* Add forms to create Wi-Fi, contact, event, payment and other barcodes
+* Warn about deceptive links
+* Combine barcodes that are split into a sequence
+* Detect multiple barcodes in picked images
+* Rescan picked images in high resolution
+* Make the hex dump editable
+* Add options to forward camera images with scans
+* Add an option to count duplicate scans
+* Add an option to look up products by barcode number
+* Add home screen shortcuts for profiles
+* Show geo: locations on a map
+* Import history from a database export
+* Split settings into screens by topic
+* Update ZXingCpp, Bouncy Castle and Italian translation
+
+## 1.76.1
+* Make Wi-Fi hardware optional
+
 ## 1.76.0
 * Add GS1 medication parsing support
 * Add opt-in support for camera shortcuts

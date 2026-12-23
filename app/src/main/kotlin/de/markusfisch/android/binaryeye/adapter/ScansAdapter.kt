@@ -70,6 +70,7 @@ class ScansAdapter(
 			)
 			val formatIndex = c.getColumnIndex(Database.SCANS_FORMAT)
 			val groupIndex = c.getColumnIndex(Database.SCANS_GROUP_ID)
+			val quantityIndex = c.getColumnIndex(Database.SCANS_QUANTITY)
 			while (c.moveToNext()) {
 				val text = c.getString(textIndex) ?: ""
 				val raw = c.getBlob(rawIndex)
@@ -108,7 +109,8 @@ class ScansAdapter(
 						},
 						format,
 						groupIndex.takeIf { it >= 0 }?.let { c.getLong(it) } ?: 0L,
-						medication
+						medication,
+						quantityIndex.takeIf { it >= 0 }?.let { c.getInt(it) } ?: 1
 					)
 				)
 			}
@@ -269,6 +271,21 @@ class ScansAdapter(
 			}
 		}
 		notifyDataSetChanged()
+	}
+
+	// Selects the scans with the given ids that are still there, for
+	// example to keep the selection of a previous adapter. Positions may
+	// have changed.
+	fun select(ids: Collection<Long>) {
+		if (ids.isEmpty()) {
+			return
+		}
+		selections.clear()
+		scans.forEach { item ->
+			if (item.id in ids) {
+				selections.add(item.id)
+			}
+		}
 	}
 
 	fun clearSelection() {
@@ -546,7 +563,12 @@ class ScansAdapter(
 			)
 			view.tag = holder
 		}
-		holder.metaView.text = formatDateTime(item.dateTime)
+		val dateTime = formatDateTime(item.dateTime)
+		holder.metaView.text = if (item.quantity > 1) {
+			context.getString(R.string.scan_quantity, dateTime, item.quantity)
+		} else {
+			dateTime
+		}
 		holder.formatView.text = item.format.prettifyFormatName()
 			.withContentType(context, item.contentType)
 		holder.formatIconView.setImageResource(item.format.toBarcodeIcon())
@@ -643,7 +665,8 @@ class ScansAdapter(
 		val contentType: ParsedContentType,
 		val format: String,
 		val groupId: Long,
-		val medication: Gs1Medication? = null
+		val medication: Gs1Medication? = null,
+		val quantity: Int = 1
 	)
 
 	private sealed class Row {

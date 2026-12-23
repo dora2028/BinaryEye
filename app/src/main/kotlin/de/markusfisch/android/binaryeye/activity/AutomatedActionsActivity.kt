@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.RadioGroup
@@ -17,6 +18,7 @@ import de.markusfisch.android.binaryeye.R
 import de.markusfisch.android.binaryeye.adapter.prettifyFormatName
 import de.markusfisch.android.binaryeye.app.prefs
 import de.markusfisch.android.binaryeye.automation.AutomatedAction
+import de.markusfisch.android.binaryeye.text.toRegexOrNull
 import de.markusfisch.android.binaryeye.view.setPaddingFromWindowInsets
 import de.markusfisch.android.binaryeye.view.systemBarListViewScrollListener
 
@@ -60,6 +62,8 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 			R.layout.dialog_automated_action,
 			null
 		)
+		val enabledView = view.findViewById<CheckBox>(R.id.action_enabled)
+		enabledView.isChecked = action?.enabled ?: true
 		val regexView = view.findViewById<EditText>(R.id.regex)
 		val formatView = view.findViewById<Spinner>(R.id.format)
 		val urlView = view.findViewById<EditText>(R.id.url_template)
@@ -149,6 +153,7 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 					urlView,
 					typeGroup,
 					intentUriView,
+					enabledView.isChecked,
 					dialog
 				)
 			}
@@ -165,6 +170,7 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 		urlView: EditText,
 		typeGroup: RadioGroup,
 		intentUriView: EditText,
+		enabled: Boolean,
 		dialog: Dialog,
 	) {
 		val pattern = regexView.text.toString().trim()
@@ -172,9 +178,7 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 			regexView.error = getString(R.string.automated_action_regex_required)
 			return
 		}
-		try {
-			Regex(pattern)
-		} catch (_: Exception) {
+		if (pattern.toRegexOrNull() == null) {
 			regexView.error = getString(R.string.automated_action_regex_invalid)
 			return
 		}
@@ -192,7 +196,8 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 				pattern = pattern,
 				type = AutomatedAction.Type.Intent,
 				format = format,
-				urlTemplate = urlTemplate
+				urlTemplate = urlTemplate,
+				enabled = enabled
 			)
 		} else {
 			val intentUriTemplate = intentUriView.text.toString().trim()
@@ -216,7 +221,8 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 				pattern = pattern,
 				type = AutomatedAction.Type.CustomIntent,
 				format = format,
-				intentUriTemplate = intentUriTemplate
+				intentUriTemplate = intentUriTemplate,
+				enabled = enabled
 			)
 		}
 		if (position == null) {
@@ -258,7 +264,11 @@ class AutomatedActionsActivity : AbstractBaseActivity() {
 			val view = super.getView(position, convertView, parent)
 			val action = items[position]
 			getViewHolder(view).apply {
-				title.text = action.pattern
+				title.text = if (action.enabled) {
+					action.pattern
+				} else {
+					context.getString(R.string.automated_action_disabled, action.pattern)
+				}
 				subtitle.text = when (action.type) {
 					AutomatedAction.Type.Intent -> if (!action.urlTemplate.isNullOrEmpty()) {
 						context.getString(

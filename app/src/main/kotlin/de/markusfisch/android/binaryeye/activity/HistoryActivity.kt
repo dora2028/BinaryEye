@@ -5,11 +5,13 @@ import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
+import android.database.sqlite.SQLiteException
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.TransactionTooLargeException
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuInflater
@@ -39,13 +41,13 @@ import de.markusfisch.android.binaryeye.content.counts
 import de.markusfisch.android.binaryeye.content.copyToClipboard
 import de.markusfisch.android.binaryeye.content.shareAsFile
 import de.markusfisch.android.binaryeye.content.shareText
-import de.markusfisch.android.binaryeye.content.wipeLastShareFile
 import de.markusfisch.android.binaryeye.database.Database
 import de.markusfisch.android.binaryeye.database.GROUP_COLORS
+import de.markusfisch.android.binaryeye.database.HistoryImport
 import de.markusfisch.android.binaryeye.database.Scan
 import de.markusfisch.android.binaryeye.database.ScanGroup
+import de.markusfisch.android.binaryeye.database.copyHistoryImport
 import de.markusfisch.android.binaryeye.database.exportCsv
-import de.markusfisch.android.binaryeye.database.exportDatabase
 import de.markusfisch.android.binaryeye.database.exportJson
 import de.markusfisch.android.binaryeye.io.ArchiveStorage
 import de.markusfisch.android.binaryeye.io.ExportPaths
@@ -66,6 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 class HistoryActivity : AbstractBaseActivity() {
 	private lateinit var useHistorySwitch: SwitchCompat
@@ -75,6 +78,13 @@ class HistoryActivity : AbstractBaseActivity() {
 
 	private val parentJob = Job()
 	private val scope = CoroutineScope(Dispatchers.IO + parentJob)
+	private val pickImportFile = registerForActivityResult(
+		ActivityResultContracts.OpenDocument()
+	) { uri ->
+		if (uri != null) {
+			importFromFile(uri)
+		}
+	}
 	private val actionModeCallback = object : ActionMode.Callback {
 		override fun onCreateActionMode(
 			mode: ActionMode,
@@ -238,12 +248,14 @@ class HistoryActivity : AbstractBaseActivity() {
 	}
 
 	private var scansAdapter: ScansAdapter? = null
+	private var updateJob: Job? = null
 	private var listViewState: Parcelable? = null
 	private var actionMode: ActionMode? = null
 	private var groupSelectionMode = false
 	private var groupActionMode: ActionMode? = null
 	private var filter: String? = null
 	private var groupFilter: Long? = null
+	private var searchMenuItem: MenuItem? = null
 	private var clearListMenuItem: MenuItem? = null
 	private var exportHistoryMenuItem: MenuItem? = null
 	private var shareAsFileMenuItem: MenuItem? = null
@@ -362,7 +374,6 @@ class HistoryActivity : AbstractBaseActivity() {
 		super.onDestroy()
 		scansAdapter?.changeCursor(null)
 		parentJob.cancel()
-		wipeLastShareFile()
 	}
 
 	override fun onResume() {
@@ -377,10 +388,11 @@ class HistoryActivity : AbstractBaseActivity() {
 
 	override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
 		inflater.inflate(R.menu.fragment_history, menu)
-		val searchMenuItem = menu.findItem(R.id.search)
-		initSearchView(searchMenuItem)
 		val visible = scansAdapter?.getScanCount() != 0
-		searchMenuItem?.isVisible = visible
+		searchMenuItem = menu.findItem(R.id.search)?.apply {
+			initSearchView(this)
+			isVisible = visible
+		}
 		exportHistoryMenuItem = menu.findItem(R.id.export_history)?.apply {
 			isVisible = visible
 		}
@@ -434,8 +446,7 @@ class HistoryActivity : AbstractBaseActivity() {
 		}
 	}
 
-	private fun initSearchView(item: MenuItem?) {
-		item ?: return
+	private fun initSearchView(item: MenuItem) {
 		val ac = this
 		val searchView = item.actionView as SearchView
 		val searchManager = ac.getSystemService(
@@ -509,6 +520,12 @@ class HistoryActivity : AbstractBaseActivity() {
 				true
 			}
 
+			R.id.import_history -> {
+				// The file type is detected from its content.
+				pickImportFile.launch(arrayOf("*/*"))
+				true
+			}
+
 			R.id.share_as_file -> {
 				this.pickListSeparatorAndShare(true)
 				true
@@ -528,22 +545,28 @@ class HistoryActivity : AbstractBaseActivity() {
 	}
 
 	private fun updateAndClearFilter() {
+		// Rebuilding the menu doesn't close an open search anymore.
+		searchMenuItem?.collapseActionView()
 		filter = null
 		update()
 	}
 
 	private fun update(query: String? = null) {
-		query?.let { filter = it }
-		scope.launch {
+		// An empty search shows all scans, so it's no filter.
+		query?.let { filter = it.ifEmpty { null } }
+		val currentFilter = filter
+		val currentGroupFilter = groupFilter
+		updateJob?.cancel()
+		updateJob = scope.launch {
 			val groups = readGroups()
 			val totalScans = db.countScans()
 			// Collapsed groups are excluded from search so that searching
 			// through a very large history stays fast.
-			val searching = !filter.isNullOrEmpty()
+			val searching = !currentFilter.isNullOrEmpty()
 			val cursor = if (searching) {
 				db.getScans(
-					filter,
-					groupFilter,
+					currentFilter,
+					currentGroupFilter,
 					excludePinned = ScansAdapter.PINNED_GROUP_KEY !in expandedGroups,
 					excludeDefault = ScansAdapter.DEFAULT_GROUP_KEY !in expandedGroups,
 					excludeGroupIds = groups.map { it.id }
@@ -551,57 +574,75 @@ class HistoryActivity : AbstractBaseActivity() {
 						.toSet()
 				)
 			} else {
-				db.getScans(filter, groupFilter)
+				db.getScans(currentFilter, currentGroupFilter)
 			}
-			withContext(Dispatchers.Main) {
-				val ac = this@HistoryActivity
-				hasHistory = totalScans > 0
-				ac.title = resources.getQuantityString(
-					R.plurals.scan_count,
-					cursor.count,
-					cursor.count
-				)
-				val hasScans = cursor.count > 0
-				if (filter == null) {
-					if (!hasScans) {
-						listView.emptyView = useHistorySwitch
-					}
-					ac.invalidateOptionsMenu()
+			var installed = false
+			try {
+				val count = cursor.count
+				withContext(Dispatchers.Main) {
+					hasHistory = totalScans > 0
+					showScans(cursor, count, currentFilter == null, groups)
+					installed = true
 				}
-				enableMenuItems(hasScans)
-				fab.visibility = if (hasScans) {
-					View.VISIBLE
-				} else {
-					View.GONE
-				}
-				cursor.let { cursor ->
-					// Close previous cursor.
-					scansAdapter?.also { it.changeCursor(null) }
-					scansAdapter = ScansAdapter(
-						ac,
-						cursor,
-						groups,
-						prefs.groupSortOrder,
-						prefs.limitGroups,
-						expandedGroups
-					) { id, pinned ->
-						if (actionMode == null) {
-							scope.launch {
-								db.setPinned(id, pinned)
-								withContext(Dispatchers.Main) {
-									update()
-								}
-							}
-						}
-					}
-					listView.adapter = scansAdapter
-					listViewState?.also {
-						listView.onRestoreInstanceState(it)
-					}
-					updateExpandCollapseMenuItem()
+			} finally {
+				if (!installed) {
+					cursor.close()
 				}
 			}
 		}
+	}
+
+	private fun showScans(
+		cursor: Cursor,
+		count: Int,
+		unfiltered: Boolean,
+		groups: List<ScanGroup>
+	) {
+		title = resources.getQuantityString(R.plurals.scan_count, count, count)
+		val hasScans = count > 0
+		if (unfiltered) {
+			if (!hasScans) {
+				listView.emptyView = useHistorySwitch
+			}
+			// Opening the search, or clearing its text, shows all scans
+			// too. Rebuilding the menu would close the search then.
+			if (searchMenuItem?.isActionViewExpanded != true) {
+				invalidateOptionsMenu()
+			}
+		}
+		enableMenuItems(hasScans)
+		fab.visibility = if (hasScans) View.VISIBLE else View.GONE
+
+		// Keep the selection when the list is reloaded, for example when
+		// the user comes back from another app.
+		val selectedIds = scansAdapter?.getSelectedIds()?.toSet().orEmpty()
+		scansAdapter?.changeCursor(null)
+		scansAdapter = ScansAdapter(
+			this,
+			cursor,
+			groups,
+			prefs.groupSortOrder,
+			prefs.limitGroups,
+			expandedGroups
+		) { id, pinned ->
+			if (actionMode == null) {
+				scope.launch {
+					db.setPinned(id, pinned)
+					withContext(Dispatchers.Main) {
+						update()
+					}
+				}
+			}
+		}.apply {
+			if (actionMode != null) {
+				select(selectedIds)
+			}
+		}
+		listView.adapter = scansAdapter
+		listViewState?.also {
+			listView.onRestoreInstanceState(it)
+		}
+		updateExpandCollapseMenuItem()
 	}
 
 	private fun enableMenuItems(enabled: Boolean) {
@@ -731,6 +772,8 @@ class HistoryActivity : AbstractBaseActivity() {
 	}
 
 	private fun askToExportToFile() {
+		val query = filter
+		val groupId = groupFilter
 		scope.launch {
 			val ac = this@HistoryActivity
 			progressView.useVisibility {
@@ -759,8 +802,8 @@ class HistoryActivity : AbstractBaseActivity() {
 					)
 				} ?: return@useVisibility
 				val report = when (delimiter) {
-					"db" -> ac.exportDatabase(name)
-					else -> db.getScansDetailed(filter, groupFilter).use {
+					"db" -> db.exportDatabase(name, query, groupId)
+					else -> db.getScansDetailed(query, groupId).use {
 						when (delimiter) {
 							"json" -> ac.exportJson(name, it)
 							else -> ac.exportCsv(name, it, delimiter)
@@ -776,25 +819,117 @@ class HistoryActivity : AbstractBaseActivity() {
 		}
 	}
 
+	private fun importFromFile(uri: Uri) {
+		scope.launch {
+			val ac = this@HistoryActivity
+			progressView.useVisibility {
+				val source = try {
+					ac.contentResolver.openInputStream(uri)?.let {
+						copyHistoryImport(it, ac.cacheDir)
+					}
+				} catch (_: IOException) {
+					null
+				} catch (_: SecurityException) {
+					null
+				}
+				if (source == null) {
+					withContext(Dispatchers.Main) {
+						ac.toast(R.string.error_importing_file)
+					}
+					return@useVisibility
+				}
+				source.use { importHistory(it) }
+			}
+		}
+	}
+
+	private suspend fun importHistory(source: HistoryImport) {
+		val preview = source.preview(db)
+		if (preview == null) {
+			withContext(Dispatchers.Main) {
+				toast(R.string.error_importing_file)
+			}
+			return
+		}
+		// Nothing to confirm if every row would be skipped.
+		if (preview.count > 0 &&
+			alertDialog<Boolean>(this) { resume ->
+				setTitle(R.string.import_from_file)
+				setMessage(
+					getString(
+						R.string.import_confirm,
+						preview.count,
+						preview.skipped
+					)
+				)
+				setPositiveButton(android.R.string.ok) { _, _ ->
+					resume(true)
+				}
+				setNegativeButton(android.R.string.cancel) { _, _ ->
+					resume(false)
+				}
+			} != true
+		) {
+			return
+		}
+		val imported = try {
+			if (preview.count == 0) 0 else source.import(db, preview)
+		} catch (_: SQLiteException) {
+			null
+		}
+		withContext(Dispatchers.Main) {
+			if (imported == null) {
+				// The file was fine, writing the history failed.
+				toast(R.string.error_saving_file)
+			} else {
+				// Scans added since the preview are skipped too.
+				val skipped = preview.skipped +
+						preview.count - imported
+				toast(
+					getString(
+						R.string.import_result,
+						imported,
+						skipped
+					)
+				)
+				updateAndClearFilter()
+			}
+		}
+	}
+
 	private fun Context.pickListSeparatorAndShare(asFile: Boolean) {
+		// Take the selection now, as it may change while the dialog is
+		// open. Without a selection, share what the list shows, but
+		// never everything because the selection got lost.
+		val selectedIds = scansAdapter?.getSelectedIds().orEmpty()
+		if (actionMode != null && selectedIds.isEmpty()) {
+			return
+		}
+		val query = filter
+		val groupId = groupFilter
 		val separators = resources.getStringArray(
 			R.array.list_separators_values
 		)
 		MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.pick_list_separator)
 			.setItems(R.array.list_separators_names) { _, which ->
-				shareScans(separators[which], asFile)
+				shareScans(separators[which], asFile, selectedIds, query, groupId)
 			}
 			.show()
 	}
 
-	private fun shareScans(format: String, asFile: Boolean) = scope.launch {
+	private fun shareScans(
+		format: String,
+		asFile: Boolean,
+		selectedIds: List<Long>,
+		query: String?,
+		groupId: Long?
+	) = scope.launch {
 		progressView.useVisibility {
-			val selectedIds = scansAdapter?.getSelectedIds()
-			if (selectedIds?.isNotEmpty() == true) {
+			if (selectedIds.isNotEmpty()) {
 				db.getScansDetailed(selectedIds.toLongArray())
 			} else {
-				db.getScansDetailed(filter, groupFilter)
+				db.getScansDetailed(query, groupId)
 			}.use { cursor ->
 				val details = format.split(":")
 				when (details[0]) {
@@ -803,17 +938,11 @@ class HistoryActivity : AbstractBaseActivity() {
 					else -> Pair(cursor.exportJson(), "json")
 				}
 			}.let { (text, ext) ->
-				text?.let {
-					withContext(Dispatchers.Main) {
-						if (asFile) {
-							this@HistoryActivity.shareAsFile(
-								it,
-								String.format("scans.%s", ext)
-							)
-						} else {
-							this@HistoryActivity.shareText(it)
-						}
-					}
+				if (text == null) {
+					return@let
+				}
+				if (asFile || (!tryShareHistoryText(text) && confirmShareAsFile())) {
+					shareAsFile(text, "scans.$ext")
 				}
 			}
 		}
@@ -839,6 +968,25 @@ class HistoryActivity : AbstractBaseActivity() {
 						update()
 					}
 					.show()
+			}
+		}
+	}
+
+	private suspend fun tryShareHistoryText(text: String): Boolean {
+		if (text.length > MAX_SHARED_HISTORY_TEXT_LENGTH) {
+			return false
+		}
+		return withContext(Dispatchers.Main) {
+			try {
+				shareText(text)
+				true
+			} catch (_: TransactionTooLargeException) {
+				false
+			} catch (e: RuntimeException) {
+				if (e.cause !is TransactionTooLargeException) {
+					throw e
+				}
+				false
 			}
 		}
 	}
@@ -1686,7 +1834,18 @@ class HistoryActivity : AbstractBaseActivity() {
 			.setNegativeButton(android.R.string.cancel) { _, _ -> }
 			.show()
 	}
+
+	private suspend fun confirmShareAsFile(): Boolean = alertDialog<Boolean>(this) { resume ->
+		setMessage(R.string.history_text_too_large_to_share)
+		setPositiveButton(R.string.share_file) { _, _ -> resume(true) }
+		setNegativeButton(android.R.string.cancel) { _, _ -> resume(false) }
+	} == true
 }
+
+// Intent strings use UTF-16, so this is about 200 KB. Leave room for
+// intent overhead and other Binder calls, and for the chooser passing
+// the intent on, which fails in another process we can't catch.
+private const val MAX_SHARED_HISTORY_TEXT_LENGTH = 100 * 1024
 
 private fun Cursor.exportText(separator: String): String {
 	val sb = StringBuilder()
