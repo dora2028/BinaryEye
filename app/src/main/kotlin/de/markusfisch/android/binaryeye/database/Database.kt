@@ -597,7 +597,6 @@ class Database {
 	).use {
 		if (it.moveToFirst()) it.getInt(0) else 0
 	}
-	}
 
 	fun removeScan(id: Long) {
 		db.delete(SCANS, "$SCANS_ID = ?", arrayOf("$id"))

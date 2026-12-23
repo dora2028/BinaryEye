@@ -167,5 +167,4 @@ class ScansAdapterTest {
 	) = MatrixCursor(columns).apply {
 		addRow(arrayOf(1L, 0, dateTime, name, text, raw, type.name, "DataMatrix"))
 	}
-	}
 }

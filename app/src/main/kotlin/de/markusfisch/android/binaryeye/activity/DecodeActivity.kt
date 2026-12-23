@@ -969,6 +969,7 @@ class DecodeActivity : AbstractBaseActivity() {
 			diCodeView.text = diCodeLine(diCode)
 			diCodeView.visibility = View.VISIBLE
 		}
+	}
 
 	// Don't use the last complete bytes while the hex dump shows others.
 	private fun hasCompleteBytes(): Boolean {
